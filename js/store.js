@@ -11,6 +11,7 @@ function defaults() {
     planDone: {},
     mathStats: {},
     deleted: {},
+    history: {},
     cards: [],
     stats: {
       xp: 0, streak: 0, bestStreak: 0, lastGoalDay: null, days: {}, subjects: {},
@@ -23,7 +24,7 @@ function defaults() {
 
 function merge(base, loaded) {
   const out = { ...base, ...loaded };
-  for (const k of ['stats', 'settings', 'badges', 'mathLog', 'planDone', 'mathStats', 'deleted']) out[k] = { ...base[k], ...(loaded[k] || {}) };
+  for (const k of ['stats', 'settings', 'badges', 'mathLog', 'planDone', 'mathStats', 'deleted', 'history']) out[k] = { ...base[k], ...(loaded[k] || {}) };
   out.decks = Array.isArray(loaded.decks) ? loaded.decks : [];
   out.cards = Array.isArray(loaded.cards) ? loaded.cards : [];
   out.exams = Array.isArray(loaded.exams) ? loaded.exams : [];
@@ -95,6 +96,7 @@ export function checkBadges() {
 }
 
 // Jede beantwortete Frage geht hier durch: XP, Tagesziel, Streak, Abzeichen.
+let lastAnswerAt = 0;
 export function recordAnswer(ok, subject, kind = 'card', { helped = false, topic = null } = {}) {
   const st = data.stats, t = todayStr();
   const before = levelInfo(st.xp).level;
@@ -112,6 +114,14 @@ export function recordAnswer(ok, subject, kind = 'card', { helped = false, topic
   st.totalAnswers++;
   if (ok) { st.totalCorrect++; if (kind === 'math') st.mathCorrect++; }
   st.days[t] = (st.days[t] || 0) + 1;
+  // Verlauf pro Tag und Fach: Antworten (a), richtig (c), Lernzeit in Sekunden (t)
+  // Lernzeit = Abstand zur letzten Antwort, höchstens 90 s (längere Pausen zählen nicht)
+  const now = Date.now(), secs = Math.round(lastAnswerAt ? Math.min(90, Math.max(2, (now - lastAnswerAt) / 1000)) : 20);
+  lastAnswerAt = now;
+  const h = data.history[t] = data.history[t] || { a: 0, c: 0, t: 0, s: {} };
+  h.a++; if (ok) h.c++; h.t += secs;
+  const hs = h.s[subject || 'sonstiges'] = h.s[subject || 'sonstiges'] || { a: 0, c: 0, t: 0 };
+  hs.a++; if (ok) hs.c++; hs.t += secs;
   if (subject) st.subjects[subject] = (st.subjects[subject] || 0) + 1;
   let goalReached = false;
   if (st.days[t] >= data.settings.goal && st.lastGoalDay !== t) {

@@ -32,6 +32,31 @@ const byId = (x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0);
 // pro Schlüssel der höhere Wert; Schlüssel sortiert, damit beide Geräte exakt dasselbe Ergebnis haben
 const mergeMax = (x = {}, y = {}) => { const o = { ...x }; for (const [k, v] of Object.entries(y || {})) o[k] = maxNum(o[k], v); return Object.fromEntries(Object.entries(o).sort()); };
 const sumMaps = list => { const o = {}; for (const m of list) for (const [k, v] of Object.entries(m || {})) o[k] = (o[k] || 0) + (v || 0); return Object.fromEntries(Object.entries(o).sort()); };
+// Verschachtelte Zahlen-Objekte (z. B. Verlauf): Blattweise Maximum / Summe / Rest
+const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
+const sortObj = o => Object.fromEntries(Object.entries(o).sort());
+function maxNested(x = {}, y = {}) {
+  const o = {};
+  for (const k of new Set([...Object.keys(x || {}), ...Object.keys(y || {})])) {
+    const a = x?.[k], b = y?.[k];
+    o[k] = isObj(a) || isObj(b) ? maxNested(a, b) : maxNum(a, b);
+  }
+  return sortObj(o);
+}
+function sumNested(list) {
+  const o = {};
+  for (const m of list) for (const [k, v] of Object.entries(m || {})) o[k] = isObj(v) ? sumNested([o[k], v]) : (o[k] || 0) + (v || 0);
+  return sortObj(o);
+}
+function restNested(total = {}, others = []) {
+  const o = {};
+  for (const [k, v] of Object.entries(total || {})) {
+    if (isObj(v)) { const r = restNested(v, others.map(x => x?.[k])); if (Object.keys(r).length) o[k] = r; }
+    else { const r = Math.max(0, (v || 0) - others.reduce((n, x) => n + (x?.[k] || 0), 0)); if (r > 0) o[k] = r; }
+  }
+  return sortObj(o);
+}
+
 const COUNTERS = ['xp', 'totalAnswers', 'totalCorrect', 'mathCorrect', 'mathHelped', 'mathAnswers', 'quizPerfect', 'photoImports'];
 
 function mergeShare(x, y) {
@@ -42,6 +67,7 @@ function mergeShare(x, y) {
   o.subjects = mergeMax(x.subjects, y.subjects);
   o.mathStats = {};
   for (const t of [...new Set([...Object.keys(x.mathStats || {}), ...Object.keys(y.mathStats || {})])].sort()) o.mathStats[t] = mergeMax(x.mathStats?.[t], y.mathStats?.[t]);
+  o.history = maxNested(x.history, y.history);
   return o;
 }
 
@@ -63,6 +89,7 @@ export function withOwnShare(d, dev = deviceId()) {
   own.days = restMap(st.days, o => o.days);
   own.subjects = restMap(st.subjects, o => o.subjects);
   own.mathStats = Object.fromEntries(Object.entries(d.mathStats || {}).map(([t, m]) => [t, restMap(m, o => o.mathStats?.[t])]).sort());
+  own.history = restNested(d.history, others.map(o => o.history));
   per[dev] = own;
   return { ...d, stats: { ...st, perDev: per } };
 }
@@ -137,6 +164,7 @@ export function mergeData(a, b) {
 
   const badges = { ...(b.badges || {}) };
   for (const [k, v] of Object.entries(a.badges || {})) badges[k] = badges[k] && badges[k] < v ? badges[k] : v;
+  const history = devs.length ? sumNested(devs.map(d => perDev[d].history)) : maxNested(a.history, b.history);
   const mathLog = {};
   for (const src of [a.mathLog || {}, b.mathLog || {}]) for (const [k, v] of Object.entries(src)) mathLog[k] = [...new Set([...(mathLog[k] || []), ...v])].sort();
   let mathStats = {};
@@ -153,7 +181,7 @@ export function mergeData(a, b) {
   return {
     ...b, ...a,
     decks: [...decks.values()], cards: [...cards.values()], exams: [...exams.values()], customSubjects: [...customs.values()],
-    stats, badges, mathLog, mathStats, settings,
+    stats, badges, mathLog, mathStats, settings, history,
     planDone: { ...(b.planDone || {}), ...(a.planDone || {}) },
     deleted,
   };

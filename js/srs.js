@@ -14,6 +14,7 @@ export function applyAnswer(card, ok) {
   } else {
     card.box = 0;
     card.due = todayStr();
+    card.wrong = (card.wrong || 0) + 1;
   }
   card.seen = (card.seen || 0) + 1;
   if (!card.firstSeen) card.firstSeen = todayStr();

@@ -1,5 +1,5 @@
 // Service Worker: macht die App offline nutzbar.
-const VERSION = 'lernbox-v9';
+const VERSION = 'lernbox-v10';
 const SHELL = [
   './', 'index.html', 'style.css', 'manifest.webmanifest',
   'js/app.js', 'js/store.js', 'js/srs.js', 'js/mathgen.js', 'js/ocr.js', 'js/lehrplan.js', 'js/plan.js', 'js/pad.js', 'js/faecher.js', 'js/erklaerung.js', 'js/speech.js', 'js/wiki.js', 'js/sync.js',

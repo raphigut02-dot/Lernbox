@@ -653,7 +653,7 @@ A.quizPick = el => {
     else if (b === el) b.classList.add('wrong');
   });
   if (ok) S.right++;
-  else { const c = cardById(q.cid); if (c) { c.box = 0; c.due = todayStr(); } } // Fehler kommen in die Lernkarten
+  else { const c = cardById(q.cid); if (c) { c.box = 0; c.due = todayStr(); c.wrong = (c.wrong || 0) + 1; } } // Fehler kommen in die Lernkarten
   const ev = recordAnswer(ok, S.subject);
   S.xp += ev.xp; handleEvents(ev);
   const qc = cardById(q.cid), qd = deckById(S.deckId);
@@ -1319,30 +1319,204 @@ function mathStatsHTML() {
       <span class="muted small">✅ ${m.solo} · 💡 ${m.help} · ❌ ${m.wrong}</span></div>${bar(m)}</div>`).join('')}
       <p class="muted small" style="margin:10px 0 0">Grün = selbstständig gelöst, gelb = mit Erklärung gelöst, rot = falsch. Viel Gelb oder Rot zeigt, welches Thema noch Übung braucht.</p></div>`;
 }
+/* ---------- Statistik ---------- */
+let statRange = 7; // 7, 30 oder 0 (= gesamt)
+const WD = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+const dayLabel = d => { const x = new Date(d + 'T12:00'); return `${WD[x.getDay()]} ${x.getDate()}.${x.getMonth() + 1}.`; };
+const fmtTime = s => { const m = Math.round(s / 60); return m < 60 ? `${m} Min.` : `${Math.floor(m / 60)} Std. ${m % 60} Min.`; };
+const pct = (a, b) => (b ? Math.round(a / b * 100) : 0);
+
+// Tageswerte: Verlauf (genau) oder – für ältere Tage – nur die Anzahl
+function dayData(d) {
+  const h = data.history[d];
+  if (h) return { a: h.a, c: h.c, t: h.t, s: h.s || {}, exact: true };
+  const n = data.stats.days[d] || 0;
+  return { a: n, c: null, t: 0, s: {}, exact: false };
+}
+function rangeDays(n) {
+  if (n) return Array.from({ length: n }, (_, i) => addDays(todayStr(), i - n + 1));
+  const all = [...new Set([...Object.keys(data.stats.days), ...Object.keys(data.history)])].sort();
+  return all.length ? Array.from({ length: Math.max(1, daysBetweenStr(all[0], todayStr()) + 1) }, (_, i) => addDays(all[0], i)) : [todayStr()];
+}
+const daysBetweenStr = (a, b) => Math.round((new Date(b + 'T12:00') - new Date(a + 'T12:00')) / 864e5);
+function sumDays(days) {
+  const o = { a: 0, c: 0, cKnown: 0, aKnown: 0, t: 0, active: 0, s: {} };
+  for (const d of days) {
+    const x = dayData(d);
+    o.a += x.a; o.t += x.t; if (x.a) o.active++;
+    if (x.exact) { o.aKnown += x.a; o.c += x.c; }
+    for (const [k, v] of Object.entries(x.s)) { const t = o.s[k] = o.s[k] || { a: 0, c: 0, t: 0 }; t.a += v.a; t.c += v.c; t.t += v.t; }
+  }
+  return o;
+}
+
 function renderAchievements() {
-  setHeader('Erfolge');
+  setHeader('Statistik');
   const st = data.stats, lv = levelInfo(st.xp), streak = currentStreak();
-  const acc = st.totalAnswers ? Math.round(st.totalCorrect / st.totalAnswers * 100) : 0;
-  const days = Array.from({ length: 14 }, (_, i) => addDays(todayStr(), i - 13));
-  const max = Math.max(data.settings.goal, ...days.map(d => st.days[d] || 0));
-  const wd = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+  const days = rangeDays(statRange), sum = sumDays(days);
+  const prev = statRange ? sumDays(rangeDays(statRange * 2).slice(0, statRange)) : null;
+  const trend = prev && prev.a ? Math.round((sum.a - prev.a) / prev.a * 100) : null;
+  const rangeName = statRange === 7 ? 'letzte 7 Tage' : statRange === 30 ? 'letzte 30 Tage' : 'gesamt';
+  const accText = sum.aKnown ? `${pct(sum.c, sum.aKnown)} %` : '–';
+
   view.innerHTML = `
     <div class="card level-card"><div class="level-num">${lv.level}</div><div style="flex:1">
-      <h2 style="margin:0">Level ${lv.level}</h2><div class="muted small">${st.xp} XP · noch ${lv.to - st.xp} XP bis Level ${lv.level + 1}</div>
+      <h2 style="margin:0">Level ${lv.level}</h2><div class="muted small">${st.xp} XP · noch ${lv.to - st.xp} XP bis Level ${lv.level + 1} · 🔥 ${plural(streak, 'Tag', 'Tage')} (Rekord ${st.bestStreak})</div>
       <div class="bar" style="height:10px"><i style="width:${Math.round(lv.progress * 100)}%;background:linear-gradient(90deg,#f59e0b,#ef4444)"></i></div></div></div>
-    <div class="stats-row" style="margin-top:12px">
-      <div class="stat"><b>🔥 ${streak}</b><span>Streak (Rekord ${st.bestStreak})</span></div>
-      <div class="stat"><b>${st.totalCorrect}</b><span>richtige Antworten</span></div>
-      <div class="stat"><b>${acc} %</b><span>Trefferquote</span></div></div>
+
+    <div class="segmented" style="margin-top:16px">${[[7, '7 Tage'], [30, '30 Tage'], [0, 'Gesamt']].map(([v, l]) =>
+      `<button data-act="statRange" data-v="${v}" class="${statRange === v ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <div class="kpis">
+      <div class="stat"><b>${sum.a}</b><span>Antworten${trend !== null ? `<br><em class="${trend >= 0 ? 'up' : 'down'}">${trend >= 0 ? '▲' : '▼'} ${Math.abs(trend)} % zum Zeitraum davor</em>` : ''}</span></div>
+      <div class="stat"><b>${accText}</b><span>richtig</span></div>
+      <div class="stat"><b>${sum.t ? fmtTime(sum.t) : '–'}</b><span>Lernzeit (geschätzt)</span></div>
+      <div class="stat"><b>${sum.active}</b><span>${sum.active === 1 ? 'Lerntag' : 'Lerntage'}${statRange ? ` von ${statRange}` : ''}</span></div>
+    </div>
+
+    <h3 class="section-title">Verlauf · ${rangeName}</h3>
+    <div class="card">${historyChart(days.slice(-Math.min(days.length, statRange || 30)))}</div>
+
+    <h3 class="section-title">Lernkalender</h3>
+    <div class="card">${heatmap()}</div>
+
+    <h3 class="section-title">Fächer · ${rangeName}</h3>
+    <div class="card">${subjectTable(sum)}</div>
+
+    <h3 class="section-title">Lernstand der Karten</h3>
+    <div class="card">${masteryHTML()}</div>
+
+    <h3 class="section-title">Wiederholungen in den nächsten 7 Tagen</h3>
+    <div class="card">${forecastHTML()}</div>
+
+    ${hardCardsHTML()}
+    ${examReadyHTML()}
     ${mathStatsHTML()}
-    <h3 class="section-title">Letzte 14 Tage</h3>
-    <div class="card"><div class="week">${days.map(d => {
-      const n = st.days[d] || 0, dt = new Date(d + 'T12:00');
-      return `<div title="${n} Antworten"><i class="${n >= data.settings.goal ? 'goal' : n ? 'some' : ''}" style="height:${Math.max(4, n / max * 80)}px"></i>${wd[dt.getDay()]}</div>`;
-    }).join('')}</div><p class="muted small" style="margin:8px 0 0">Dunkle Balken = Tagesziel (${data.settings.goal} Antworten) erreicht.</p></div>
+
     <h3 class="section-title">Abzeichen (${Object.keys(data.badges).length}/${BADGES.length})</h3>
     <div class="badges">${BADGES.map(b => `<div class="badge ${data.badges[b.id] ? '' : 'locked'}"><div class="i">${b.icon}</div><b>${b.name}</b><span>${b.desc}</span></div>`).join('')}</div>`;
 }
+A.statRange = el => { statRange = +el.dataset.v; renderAchievements(); };
+
+// Säulen pro Tag: richtig (grün) / falsch (rot), ältere Tage ohne Aufteilung grau, Linie = Tagesziel
+function historyChart(days) {
+  const goal = data.settings.goal;
+  const vals = days.map(d => ({ d, ...dayData(d) }));
+  const max = Math.max(goal, ...vals.map(v => v.a), 1);
+  const H = 120;
+  const few = days.length <= 14;
+  const cols = vals.map(v => {
+    const tip = v.a ? `${dayLabel(v.d)}: ${v.a} Antworten${v.exact ? `, ${v.c} richtig (${pct(v.c, v.a)} %)` : ''}${v.t ? `, ${fmtTime(v.t)}` : ''}` : `${dayLabel(v.d)}: nicht gelernt`;
+    const hOk = v.exact ? v.c / max * H : 0, hBad = v.exact ? (v.a - v.c) / max * H : 0, hUnk = v.exact ? 0 : v.a / max * H;
+    const x = new Date(v.d + 'T12:00');
+    return `<div class="hcol" data-tip="${esc(tip)}"><div class="hstack" style="height:${H}px">
+        ${hUnk ? `<i class="unk" style="height:${hUnk}px"></i>` : ''}${hBad ? `<i class="bad" style="height:${hBad}px"></i>` : ''}${hOk ? `<i class="ok" style="height:${hOk}px"></i>` : ''}</div>
+      <span>${few ? WD[x.getDay()] : (x.getDate() === 1 || x.getDay() === 1 ? x.getDate() + '.' : '')}</span></div>`;
+  }).join('');
+  return `<div class="hchart"><div class="goal-line" style="bottom:${goal / max * H + 18}px"><span>Ziel ${goal}</span></div>${cols}</div>
+    <div class="legend"><span><i class="ok"></i>richtig</span><span><i class="bad"></i>falsch</span>${vals.some(v => !v.exact && v.a) ? '<span><i class="unk"></i>ohne Aufteilung (ältere Tage)</span>' : ''}<span class="muted">Tippe auf eine Säule für Details</span></div>`;
+}
+
+// Kalender der letzten 16 Wochen (Montag oben), Farbe = Anzahl Antworten
+function heatmap() {
+  const weeks = 16, today = todayStr();
+  const wdToday = (new Date(today + 'T12:00').getDay() + 6) % 7; // 0 = Montag
+  const start = addDays(today, -(weeks - 1) * 7 - wdToday);
+  const goal = data.settings.goal;
+  const level = n => (!n ? 0 : n < goal * 0.25 ? 1 : n < goal * 0.6 ? 2 : n < goal ? 3 : 4);
+  let cells = '', total = 0, activeDays = 0;
+  for (let w = 0; w < weeks; w++) {
+    cells += '<div class="hm-week">';
+    for (let d = 0; d < 7; d++) {
+      const day = addDays(start, w * 7 + d);
+      if (day > today) { cells += '<i class="hm-cell future"></i>'; continue; }
+      const n = dayData(day).a; total += n; if (n) activeDays++;
+      cells += `<i class="hm-cell l${level(n)}" data-tip="${esc(`${dayLabel(day)}: ${n ? plural(n, 'Antwort', 'Antworten') : 'nicht gelernt'}`)}"></i>`;
+    }
+    cells += '</div>';
+  }
+  return `<div class="hm"><div class="hm-days"><span>Mo</span><span></span><span>Mi</span><span></span><span>Fr</span><span></span><span>So</span></div><div class="hm-grid">${cells}</div></div>
+    <div class="legend"><span class="muted">weniger</span>${[0, 1, 2, 3, 4].map(l => `<i class="hm-cell l${l}"></i>`).join('')}<span class="muted">mehr</span>
+      <span class="muted" style="margin-left:auto">${activeDays} Lerntage · ${total} Antworten in 16 Wochen</span></div>`;
+}
+
+// Pro Fach: Antworten, Trefferquote, Lernzeit, dazu Karten und „sicher“-Anteil
+function subjectTable(sum) {
+  const keys = [...new Set([...activeKeys(), ...Object.keys(sum.s)])].filter(k => SUBJECTS[k]);
+  const rows = keys.map(k => {
+    const s = sum.s[k] || { a: 0, c: 0, t: 0 };
+    const cards = cardsOfSubject(k), sure = cards.filter(c => (c.box || 0) >= 4).length;
+    return { k, sub: SUBJECTS[k], ...s, cards: cards.length, sure };
+  }).filter(r => r.a || r.cards).sort((x, y) => y.a - x.a || y.cards - x.cards);
+  if (!rows.length) return '<p class="muted small" style="margin:0">Noch keine Daten.</p>';
+  const maxA = Math.max(1, ...rows.map(r => r.a));
+  return `<div class="subj-stats">${rows.map(r => `<div class="ss-row" data-tip="${esc(`${r.sub.name}: ${r.a} Antworten, ${r.a ? pct(r.c, r.a) + ' % richtig' : 'noch keine'}, ${fmtTime(r.t)} · ${r.sure} von ${r.cards} Karten sicher`)}">
+      <div class="ss-name">${r.sub.icon} ${esc(r.sub.name)}</div>
+      <div class="ss-bar"><i style="width:${r.a / maxA * 100}%;background:${r.sub.color}"></i></div>
+      <div class="ss-num"><b>${r.a}</b> <span class="muted">· ${r.a ? pct(r.c, r.a) + ' %' : '–'} · ${r.t ? fmtTime(r.t) : '0 Min.'}</span></div></div>`).join('')}</div>
+    <p class="muted small" style="margin:8px 0 0">Balken = Anzahl Antworten · dahinter: richtig in % · Lernzeit</p>`;
+}
+
+// Karten nach Lernstand: neu / in Arbeit / gut / sicher – gesamt und pro Fach
+function masteryHTML() {
+  const groups = [['neu', c => !c.seen], ['in Arbeit', c => c.seen && (c.box || 0) < 2], ['gut', c => (c.box || 0) >= 2 && (c.box || 0) < 4], ['sicher', c => (c.box || 0) >= 4]];
+  const bar = cards => {
+    const n = cards.length || 1, counts = groups.map(([, f]) => cards.filter(f).length);
+    return { counts, html: `<div class="mbar ms">${counts.map((c, i) => `<i class="m${i}" style="width:${c / n * 100}%"></i>`).join('')}</div>` };
+  };
+  const keys = activeKeys().filter(k => cardsOfSubject(k).length);
+  if (!keys.length) return '<p class="muted small" style="margin:0">Noch keine Karten.</p>';
+  const all = bar(data.cards.filter(c => keys.some(k => deckById(c.deckId)?.subject === k)));
+  return `<div class="ms-total">${groups.map(([l], i) => `<div><b>${all.counts[i]}</b><span><i class="dot m${i}"></i>${l}</span></div>`).join('')}</div>
+    ${all.html}
+    <div style="margin-top:12px">${keys.map(k => { const b = bar(cardsOfSubject(k)); return `<div class="mrow" data-tip="${esc(`${SUBJECTS[k].name}: ${groups.map(([l], i) => `${b.counts[i]} ${l}`).join(', ')}`)}"><div class="mhead"><span>${SUBJECTS[k].icon} ${esc(SUBJECTS[k].name)}</span><span class="muted small">${b.counts[3]} von ${b.counts.reduce((x, y) => x + y, 0)} sicher</span></div>${b.html}</div>`; }).join('')}</div>
+    <p class="muted small" style="margin:10px 0 0">„Gut“ = mindestens 2-mal hintereinander richtig, „sicher“ = 4-mal und öfter.</p>`;
+}
+
+// Wie viele Karten in den nächsten Tagen zur Wiederholung fällig werden
+function forecastHTML() {
+  const t = todayStr(), days = Array.from({ length: 7 }, (_, i) => addDays(t, i));
+  const seen = data.cards.filter(c => c.seen);
+  const counts = days.map((d, i) => seen.filter(c => (i === 0 ? (c.due || '') <= d : c.due === d)).length);
+  const max = Math.max(1, ...counts);
+  return `<div class="fc">${days.map((d, i) => `<div class="fc-col" data-tip="${esc(`${i === 0 ? 'Heute' : dayLabel(d)}: ${plural(counts[i], 'Karte', 'Karten')}`)}"><b>${counts[i]}</b><i style="height:${Math.max(3, counts[i] / max * 70)}px"></i><span>${i === 0 ? 'heute' : WD[new Date(d + 'T12:00').getDay()]}</span></div>`).join('')}</div>`;
+}
+
+// Karten, die am häufigsten falsch waren
+function hardCardsHTML() {
+  const hard = data.cards.filter(c => (c.wrong || 0) >= 2 && deckById(c.deckId)).sort((a, b) => b.wrong - a.wrong || (a.box || 0) - (b.box || 0)).slice(0, 8);
+  if (!hard.length) return '';
+  return `<h3 class="section-title">Schwierigste Karten</h3>
+    <div class="list">${hard.map(c => { const d = deckById(c.deckId); return `<a class="li" href="#/stapel/${d.id}"><span style="min-width:0"><b style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.front)}</b><span class="muted small">${SUBJECTS[d.subject].icon} ${esc(d.name)} · ${esc(c.back).slice(0, 60)}</span></span><span class="wrong-pill">${c.wrong}× falsch</span></a>`; }).join('')}</div>
+    <p class="muted small">Tipp: Genau diese Karten lohnt es sich, extra zu wiederholen.</p>`;
+}
+
+// Schularbeiten: wie viel ist schon gelernt?
+function examReadyHTML() {
+  const ex = upcomingExams();
+  if (!ex.length) return '';
+  return `<h3 class="section-title">Bereit für die Schularbeiten?</h3>
+    <div class="card">${ex.map(e => { const p = computePlan(e), n = p.cards.length, s = SUBJECTS[e.subject];
+      return `<div class="mrow"><div class="mhead"><span>${s.icon} ${esc(examTitle(e))} · ${fmtDay(e.date)}</span><span class="muted small">${n ? pct(p.learned, n) + ' % gut gelernt' : 'nur Mathe-Übungen'} · ${countdown(p.daysLeft)}</span></div>
+        ${n ? `<div class="mbar"><i style="width:${pct(p.learned, n)}%;background:${s.color}"></i></div>` : ''}</div>`; }).join('')}</div>`;
+}
+
+// Kleine Erklär-Blase beim Antippen/Überfahren von Diagrammteilen (funktioniert auch am iPad)
+(() => {
+  let tipEl = null, timer;
+  const hide = () => { tipEl?.remove(); tipEl = null; };
+  const show = el => {
+    hide();
+    tipEl = document.createElement('div'); tipEl.className = 'tip'; tipEl.textContent = el.dataset.tip;
+    document.body.appendChild(tipEl);
+    const r = el.getBoundingClientRect(), w = tipEl.offsetWidth;
+    tipEl.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + 'px';
+    tipEl.style.top = Math.max(8, r.top - tipEl.offsetHeight - 8) + 'px';
+    clearTimeout(timer); timer = setTimeout(hide, 3000);
+  };
+  document.addEventListener('pointerover', e => { if (e.pointerType === 'mouse') { const el = e.target.closest('[data-tip]'); if (el) show(el); else hide(); } });
+  document.addEventListener('click', e => { const el = e.target.closest('[data-tip]'); if (el && !e.target.closest('a,button')) show(el); });
+  window.addEventListener('scroll', hide, { passive: true });
+})();
 
 /* ---------- Einstellungen ---------- */
 function renderSettings() {
