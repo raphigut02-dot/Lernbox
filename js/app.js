@@ -426,50 +426,180 @@ function startPlanLearn(target) {
   renderLearnCard();
 }
 
+// Antwort prüfen (ohne Selbstbewertung): Artikel im Deutschen egal, Akzente/kleine Tippfehler bei langen Wörtern verziehen
+const ART_DE = /^(der|die|das|den|dem|des|ein|eine|einen|einem|einer)\s+/;
+const normA = s => s.toLowerCase().replace(/\(.*?\)/g, ' ').replace(/[’`´]/g, "'")
+  .replace(/\bvor christus\b/g, 'v chr').replace(/\bnach christus\b/g, 'n chr')
+  .replace(/[.!?¿¡"„“:;]/g, ' ').replace(/\s+/g, ' ').trim();
+const noAcc = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+// Abstand zweier Wörter; vertauschte Nachbarbuchstaben zählen als 1 Fehler
+function lev(a, b) {
+  if (Math.abs(a.length - b.length) > 1) return 2;
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) {
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+  }
+  return d[a.length][b.length];
+}
+// Tippfehler nur verzeihen, wenn genau EIN langes Wort (ab 6 Buchstaben, keine Zahl) um 1 Zeichen abweicht
+function smallTypo(a, u) {
+  const wa = a.split(' '), wu = u.split(' ');
+  if (wa.length !== wu.length) return false;
+  const diff = wa.map((w, i) => [w, wu[i]]).filter(([x, y]) => x !== y);
+  return diff.length === 1 && diff[0][0].length >= 6 && !/\d/.test(diff[0][0] + diff[0][1]) && lev(diff[0][0], diff[0][1]) <= 1;
+}
+function judge(input, answer, foreign = false) {
+  const strip = x => (foreign ? x : x.replace(ART_DE, ''));
+  const u = strip(normA(input));
+  if (!u) return 'wrong';
+  const alts = [answer, ...answer.split(/[,;/]|\boder\b/)].map(normA).map(strip).filter(Boolean);
+  if (alts.includes(u)) return 'ok';
+  if (alts.map(noAcc).includes(noAcc(u))) return 'accent';
+  if (alts.some(a => smallTypo(noAcc(a), noAcc(u)))) return 'typo';
+  return 'wrong';
+}
+
+// Welche Abfrage passt zur Karte?
+const stripParens = t => t.replace(/\(.*?\)/g, '').trim();
+const isShort = back => { const core = stripParens(back).replace(ART_DE, ''); return core.split(/\s+/).filter(Boolean).length <= 4 && core.length <= 40; };
+function clozeWord(text) {
+  const toks = tokenize(text);
+  let best = -1, score = 0;
+  toks.forEach((t, j) => {
+    const w = wordCore(t);
+    let sc = 0;
+    if (/^\d{2,4}$/.test(w)) sc = 100;
+    else if (/^\p{Lu}/u.test(w) && w.length >= 5 && j > 0) sc = 20 + w.length;
+    else if (/^\p{Lu}/u.test(w) && w.length >= 6) sc = 15 + w.length;
+    else if (w.length >= 8) sc = w.length;
+    if (sc > score) { score = sc; best = j; }
+  });
+  return best >= 0 ? { j: best, word: wordCore(toks[best]), toks } : null;
+}
+function mcPool(c, d) {
+  const same = cardsOfDeck(d.id).filter(o => o.id !== c.id).map(o => o.back);
+  const more = same.length >= 3 ? [] : cardsOfSubject(d.subject).filter(o => o.id !== c.id).map(o => o.back);
+  return [...new Set([...same, ...more])].filter(x => x !== c.back);
+}
+function askMode(c, d) {
+  if (d.type === 'vokabel' || isShort(c.back)) return 'type';
+  if ((c.box || 0) >= 2 && clozeWord(c.back)) return 'cloze';
+  if (mcPool(c, d).length >= 3) return 'mc';
+  return clozeWord(c.back) ? 'cloze' : 'type';
+}
+
 function renderLearnCard() {
   const it = S.queue[0], c = cardById(it?.id);
   if (!c) { S.queue.shift(); return S.queue.length ? renderLearnCard() : renderLearnEnd(); }
-  const d = deckById(c.deckId), [l1, l2] = labels(d);
+  const d = deckById(c.deckId), [l1, l2] = labels(d), lang = speakLang(d);
   const [q, a, lq, la] = it.rev ? [c.back, c.front, l2, l1] : [c.front, c.back, l1, l2];
-  const lang = speakLang(d);
-  S.flipped = false;
-  S.say = lang ? { text: c.front, lang, onBack: it.rev } : null;
-  if (S.say && !S.say.onBack && data.settings.autoSpeak) setTimeout(() => speak(S.say.text, S.say.lang), 250);
-  view.innerHTML = `${progressBar(S.done / (S.done + S.queue.length))}
-    <div class="session-meta">${SUBJECTS[d.subject].icon} ${esc(d.name)} ${it.retry ? '<span class="tag">Nochmal</span>' : ''}${S.free ? '<span class="tag">Freies Üben</span>' : ''}</div>
-    <div class="flash" id="flash" data-act="flip"><div class="flash-inner">
-      <div class="face front"><div class="lbl">${esc(lq)}</div><div class="txt">${fmt(q)}</div>${!it.rev ? speakBtn(c.front, lang) : ''}<div class="hint">Tippen zum Umdrehen</div></div>
-      <div class="face back"><div class="lbl">${esc(la)}</div><div class="txt">${fmt(a)}</div>${it.rev ? speakBtn(c.front, lang) : ''}${wikiBtn(c, d)}</div>
-    </div></div>
-    <div class="answer-row" id="ans" style="visibility:hidden">
-      <button class="btn bad" data-act="learnAns" data-ok="0">✗ Nochmal</button>
-      <button class="btn ok" data-act="learnAns" data-ok="1">✓ Gewusst</button></div>
-    <p class="center muted small">${plural(S.queue.length, 'Karte', 'Karten')} übrig</p>`;
+  const pen = penMode();
+  S.answered = false;
+  const head = `${progressBar(S.done / (S.done + S.queue.length))}
+    <div class="session-meta">${SUBJECTS[d.subject].icon} ${esc(d.name)} ${it.retry ? '<span class="tag">Nochmal</span>' : ''}${S.free ? '<span class="tag">Freies Üben</span>' : ''}</div>`;
+
+  // Neue Karte: zuerst einprägen (keine Punkte), wird kurz danach abgefragt
+  if (!S.free && !c.seen && !it.shown) {
+    S.step = 'learn';
+    view.innerHTML = `${head}
+      <div class="card learn-card"><span class="tag new">Neue Karte – präg sie dir ein</span>
+        <div class="lbl">${esc(l1)}</div><div class="txt">${fmt(c.front)}${speakBtn(c.front, lang)}</div>
+        <div class="divider"></div>
+        <div class="lbl">${esc(l2)}</div><div class="txt">${fmt(c.back)}</div>${wikiBtn(c, d)}</div>
+      <p class="center muted small">Gleich wird diese Karte abgefragt.</p>
+      <button class="btn primary" style="width:100%" data-act="learnSeen">Weiter →</button>`;
+    if (lang && data.settings.autoSpeak) setTimeout(() => speak(c.front, lang), 250);
+    return;
+  }
+
+  S.step = 'ask';
+  const mode = askMode(c, d);
+  const foreign = d.type === 'vokabel' && it.rev;
+  S.ask = { mode, card: c, deck: d, foreign, answer: a, lang };
+  const qBox = `<div class="card quiz-q"><div class="lbl muted small" style="font-weight:600;margin-bottom:8px">${esc(lq)}</div>${fmt(q)}${!it.rev ? speakBtn(c.front, lang) : ''}</div>`;
+  const inputHTML = ph => `<form id="af" style="margin-top:14px"><input class="input ${pen ? 'pen-in' : ''}" id="ai" placeholder="${esc(ph)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+      <div id="afb"></div>
+      <div class="answer-row" id="abtn"><button type="button" class="btn" data-act="askSkip">Weiß nicht</button><button class="btn primary">Prüfen</button></div></form>`;
+
+  if (mode === 'mc') {
+    const opts = shuffle([c.back, ...shuffle(mcPool(c, d)).slice(0, 3)]);
+    S.ask.opts = opts;
+    view.innerHTML = `${head}${qBox}<p class="muted small center" style="margin:10px 0 0">Welche Antwort stimmt?</p>
+      <div class="options">${opts.map((o, k) => `<button class="btn option" data-act="askPick" data-k="${k}">${fmt(o)}</button>`).join('')}</div>
+      <div id="afb"></div><div id="abtn" style="margin-top:12px"></div>`;
+    return;
+  }
+  if (mode === 'cloze') {
+    const cz = clozeWord(c.back);
+    S.ask.answer = cz.word;
+    view.innerHTML = `${head}${qBox}
+      <div class="card cloze-box"><div class="lbl muted small" style="font-weight:600;margin-bottom:6px">Ergänze das fehlende Wort</div>
+        ${cz.toks.map((t, j) => (j === cz.j ? t.replace(cz.word, '<span class="gap">?</span>') : esc(t))).join(' ')}</div>
+      ${inputHTML('Fehlendes Wort …')}`;
+  } else {
+    view.innerHTML = `${head}${qBox}${inputHTML(`${la}${pen ? ' – mit dem Stift schreiben' : ' eintippen'} …`)}`;
+  }
+  $('#af').addEventListener('submit', e => { e.preventDefault(); S.answered ? A.learnNext() : askCheck(false); });
+  if (!pen) $('#ai').focus();
 }
-A.flip = () => {
-  if (!S || S.kind !== 'learn') return;
-  S.flipped = !S.flipped;
-  $('#flash').classList.toggle('flipped', S.flipped);
-  if (S.flipped) $('#ans').style.visibility = 'visible';
-  if (S.flipped && S.say?.onBack && data.settings.autoSpeak) speak(S.say.text, S.say.lang);
-};
-A.learnAns = el => learnAnswer(el.dataset.ok === '1');
-function learnAnswer(ok) {
-  const it = S.queue.shift(), c = cardById(it.id);
+
+// Ergebnis sofort werten (auch wenn danach die App verlassen wird)
+function askResult(ok, html) {
+  S.answered = true;
+  $('#afb').innerHTML = html;
+  const it = S.queue[0], c = cardById(it.id);
   if (c) {
     if (!it.retry) {
       if (!S.free) { applyAnswer(c, ok); capDueForExams(c); }
       ok ? S.right++ : S.wrong++;
     }
     const ev = recordAnswer(ok, deckById(c.deckId)?.subject);
-    S.xp += ev.xp;
-    handleEvents(ev);
-    if (!ok) S.queue.splice(Math.min(S.queue.length, 3), 0, { ...it, retry: true });
+    S.xp += ev.xp; handleEvents(ev);
   }
+  S.queue.shift();
+  if (!ok && c) S.queue.splice(Math.min(S.queue.length, 3), 0, { ...it, retry: true, shown: true });
   S.done++;
   save();
-  S.queue.length ? renderLearnCard() : renderLearnEnd();
+  const { card, deck, lang, foreign } = S.ask;
+  const extra = `${foreign ? speakBtn(card.front, lang) : ''}${wikiBtn(card, deck)}`;
+  $('#abtn').innerHTML = `${extra ? `<div class="row" style="justify-content:center;margin-bottom:10px">${extra}</div>` : ''}<button type="button" class="btn primary" style="width:100%" data-act="learnNext">Weiter →</button>`;
+  $('#abtn').className = '';
+  if (foreign && lang && data.settings.autoSpeak) speak(card.front, lang);
 }
+function askCheck(skip) {
+  const { answer, foreign, mode } = S.ask;
+  const input = skip ? '' : $('#ai').value;
+  if (!skip && !input.trim()) return toast('Schreib zuerst eine Antwort – oder tippe auf „Weiß nicht“.');
+  const r = skip ? 'wrong' : judge(input, answer, foreign);
+  const ok = r !== 'wrong';
+  const el = $('#ai'); el.readOnly = true; el.classList.add(ok ? 'right' : 'wrong');
+  const full = mode === 'cloze' ? `<br><span class="muted small">${esc(S.ask.card.back)}</span>` : '';
+  askResult(ok, r === 'ok' ? `<div class="feedback ok">✓ Richtig!${full}</div>`
+    : r === 'accent' ? `<div class="feedback ok">✓ Richtig – achte auf die Akzente: <b>${esc(answer)}</b></div>`
+    : r === 'typo' ? `<div class="feedback ok">✓ Richtig – kleiner Tippfehler: <b>${esc(answer)}</b></div>`
+    : `<div class="feedback bad">✗ Richtig wäre: <b>${esc(answer)}</b>${full}</div>`);
+}
+A.askSkip = () => { if (!S.answered) askCheck(true); };
+A.askPick = el => {
+  if (S.answered) return;
+  const k = +el.dataset.k, ok = S.ask.opts[k] === S.ask.card.back;
+  document.querySelectorAll('.option').forEach((b, i) => {
+    if (S.ask.opts[i] === S.ask.card.back) b.classList.add('right');
+    else if (i === k) b.classList.add('wrong');
+    b.disabled = true;
+  });
+  askResult(ok, ok ? '<div class="feedback ok">✓ Richtig!</div>' : '<div class="feedback bad">✗ Leider falsch – die richtige Antwort ist grün markiert.</div>');
+};
+A.learnSeen = () => {
+  const it = S.queue.shift();
+  it.shown = true;
+  S.queue.splice(Math.min(S.queue.length, 2), 0, it);
+  renderLearnCard();
+};
+A.learnNext = () => (S.queue.length ? renderLearnCard() : renderLearnEnd());
+
 function renderLearnEnd() {
   if (S.planKey) { data.planDone[S.planKey] = true; save(); }
   const total = S.right + S.wrong, pct = total ? Math.round(S.right / total * 100) : 0;
@@ -542,17 +672,6 @@ A.quizNext = () => {
 };
 
 /* ---------- Schreiben (Vokabeln eintippen) ---------- */
-const norm = s => s.toLowerCase().replace(/\(.*?\)/g, '').replace(/[’`´]/g, "'").replace(/[.!?¿¡"„“]/g, '').replace(/\s+/g, ' ').trim();
-const noAccents = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '');
-function checkText(input, answer) {
-  const u = norm(input);
-  if (!u) return 'wrong';
-  const alts = [answer, ...answer.split(/[,;/]|\boder\b/)].map(norm).filter(Boolean);
-  if (alts.includes(u)) return 'ok';
-  if (alts.map(noAccents).includes(noAccents(u))) return 'accent';
-  return 'wrong';
-}
-
 function startWrite(id) {
   const d = deckById(id);
   if (!d) return go('#/');
@@ -580,13 +699,14 @@ function renderWrite() {
 }
 function writeCheck(skip) {
   const it = S.list[S.i], c = cardById(it.id), answer = it.rev ? c.front : c.back;
-  const r = skip ? 'wrong' : checkText($('#wi').value, answer);
+  const r = skip ? 'wrong' : judge($('#wi').value, answer, it.rev);
   S.checked = true; S.lastOk = r !== 'wrong';
   $('#wi').classList.add(S.lastOk ? 'right' : 'wrong');
   $('#wi').readOnly = true;
   $('#wfb').innerHTML = r === 'ok' ? `<div class="feedback ok">✓ Richtig!</div>`
     : r === 'accent' ? `<div class="feedback ok">✓ Fast perfekt – achte auf die Akzente: <b>${esc(answer)}</b></div>`
-    : `<div class="feedback bad">✗ Richtig wäre: <b>${esc(answer)}</b>${skip ? '' : '<br><button type="button" class="btn small" style="margin-top:8px" data-act="writeOverride">Ich hatte doch recht (Tippfehler)</button>'}</div>`;
+    : r === 'typo' ? `<div class="feedback ok">✓ Richtig – kleiner Tippfehler: <b>${esc(answer)}</b></div>`
+    : `<div class="feedback bad">✗ Richtig wäre: <b>${esc(answer)}</b></div>`;
   const wl = speakLang(deckById(S.deckId));
   if (it.rev && wl) { $('#wfb').insertAdjacentHTML('beforeend', `<div class="row" style="justify-content:center;margin-top:8px">${speakBtn(answer, wl)}</div>`); if (data.settings.autoSpeak) speak(answer, wl); }
   $('#wbtn').innerHTML = `<span></span><button class="btn primary">Weiter →</button>`;
@@ -600,15 +720,6 @@ function writeRecord() {
   S.xp += ev.xp; handleEvents(ev);
 }
 A.writeSkip = () => writeCheck(true);
-A.writeOverride = el => {
-  // Antwort nachträglich als richtig werten
-  const it = S.list[S.i], c = cardById(it.id);
-  S.right++; S.xp += 8; data.stats.xp += 8; data.stats.totalCorrect++;
-  if (c) { c.box = Math.min(1, MAX_BOX); c.due = addDays(todayStr(), 1); }
-  save();
-  $('#wi').classList.replace('wrong', 'right');
-  el.closest('.feedback').outerHTML = '<div class="feedback ok">✓ Als richtig gewertet</div>';
-};
 function writeNext() {
   S.i++;
   if (S.i < S.list.length) return renderWrite();
@@ -649,11 +760,11 @@ function renderMathTask() {
     <form id="mf" class="math-inputs ${pen ? 'pen' : ''}">
       ${t.inputs.map((inp, i) => `<label class="math-in"><span>${inp.label}</span><input class="input" name="a${i}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" ${pen ? 'placeholder="✏️"' : ''}>${inp.unit ? `<em>${inp.unit}</em>` : ''}</label>`).join('')}
       <p class="muted small" style="margin:0">${pen
-        ? 'Schreib das Ergebnis mit dem Stift direkt ins Feld (Brüche als 3/4). Oder rechne auf dem Blatt und kontrolliere dann selbst.'
+        ? 'Rechne auf dem Blatt und schreib das Ergebnis mit dem Stift ins Feld (Brüche als 3/4).'
         : 'Brüche als 3/4 eingeben, Dezimalzahlen mit Komma.'}</p>
       <div id="mfb"></div>
       <div class="answer-row" id="mbtn">${pen
-        ? '<button type="button" class="btn" data-act="mathSelf">Selbst kontrollieren</button>'
+        ? '<button type="button" class="btn" data-act="mathSkip">Lösung zeigen</button>'
         : '<button type="button" class="btn" data-act="mathSkip">Lösung zeigen</button>'}<button class="btn primary">Prüfen</button></div>
     </form>`;
   if (pen) S.pad = createPad($('#padBox'), { height: window.innerWidth >= 700 ? 420 : 320 });
@@ -688,29 +799,6 @@ A.togglePen = () => {
   data.settings.penMode = !penMode(); save();
   if (S?.kind === 'math' && !S.checked) renderMathTask();
   else toast(`Stift-Modus ${penMode() ? 'an' : 'aus'} – gilt ab der nächsten Aufgabe`);
-};
-// Ohne Handschrift-Erkennung: Lösung ansehen und selbst bewerten
-A.mathSelf = () => {
-  if (S.checked) return;
-  S.checked = 'self';
-  const t = S.task;
-  document.querySelectorAll('#mf input').forEach(el => { el.readOnly = true; });
-  $('#mfb').innerHTML = `<div class="feedback neutral">Lösung: ${mathSolution(t)}
-    <ol class="steps">${t.steps.map(x => `<li>${x}</li>`).join('')}</ol>
-    <p style="margin:10px 0 4px">Vergleiche mit deinem Rechenblatt – hattest du es richtig?</p></div>`;
-  $('#mbtn').innerHTML = `<button type="button" class="btn bad" data-act="mathRate" data-ok="0">✗ Falsch</button><button type="button" class="btn ok" data-act="mathRate" data-ok="1">✓ Richtig</button>`;
-};
-A.mathRate = el => {
-  if (S.checked !== 'self') return;
-  const ok = el.dataset.ok === '1';
-  S.checked = true;
-  const fb = $('#mfb .feedback');
-  fb.classList.replace('neutral', ok ? 'ok' : 'bad');
-  fb.querySelector('p').textContent = ok ? (S.helped ? '✓ Richtig – mit Erklärung 💡' : '✓ Super, richtig gerechnet!') : '✗ Schau dir den Lösungsweg nochmal an.';
-  $('#mbtn').innerHTML = `<span></span><button class="btn primary">${S.n + 1 < S.total ? 'Nächste Aufgabe →' : 'Ergebnis'}</button>`;
-  if (ok) { S.right++; if (S.helped) S.rightHelped = (S.rightHelped || 0) + 1; }
-  const ev = recordAnswer(ok, 'mathe', 'math', { helped: S.helped, topic: S.task.topicId });
-  S.xp += ev.xp; handleEvents(ev);
 };
 const mathSolution = t => t.inputs.map(inp => `${inp.label} ${inp.show || String(inp.answer).replace('.', ',').replace('-', '−')}${inp.unit ? ' ' + inp.unit : ''}`).join(', ');
 function mathCheck(skip) {
@@ -1318,10 +1406,9 @@ A.resetAll = () => {
 
 /* ---------- Tastatur (iPad mit Tastatur, PC) ---------- */
 document.addEventListener('keydown', e => {
-  if (!S || S.kind !== 'learn' || e.target.closest('input, textarea')) return;
-  if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); A.flip(); }
-  else if (S.flipped && (e.key === 'ArrowLeft' || e.key === '1')) learnAnswer(false);
-  else if (S.flipped && (e.key === 'ArrowRight' || e.key === '2')) learnAnswer(true);
+  if (!S || S.kind !== 'learn' || e.key !== 'Enter' || e.target.closest('input, textarea')) return;
+  if (S.step === 'learn') { e.preventDefault(); A.learnSeen(); }
+  else if (S.answered) { e.preventDefault(); A.learnNext(); }
 });
 
 /* ---------- Start ---------- */

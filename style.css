@@ -402,3 +402,14 @@ input[type=date].input { min-height: 52px; }
 .chips-row .tchip { border: 0; font: inherit; cursor: pointer; color: var(--text); }
 .sync-code { font-size: 48px; font-weight: 800; letter-spacing: .12em; font-variant-numeric: tabular-nums; }
 .sync-input { font-size: 32px; text-align: center; letter-spacing: .2em; font-weight: 700; }
+
+/* Abfrage statt Selbstbewertung */
+.learn-card { text-align: center; padding: 22px 18px; }
+.learn-card .lbl { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); font-weight: 600; margin: 12px 0 4px; }
+.learn-card .txt { font-size: clamp(20px, 4.5vw, 27px); font-weight: 650; overflow-wrap: anywhere; }
+.learn-card .divider { height: 1px; background: var(--line); margin: 14px 0 2px; }
+.tag.new { background: #e0f2fe; color: #075985; }
+.cloze-box { margin-top: 12px; font-size: 18px; line-height: 1.7; }
+.gap { display: inline-block; min-width: 70px; border-bottom: 3px solid var(--accent); color: var(--accent); font-weight: 800; text-align: center; }
+.option[disabled] { opacity: 1; }
+.input.pen-in { font-size: 26px; min-height: 64px; }
