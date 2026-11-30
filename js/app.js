@@ -2,6 +2,7 @@ import { data, save, uid, todayStr, addDays, recordAnswer, levelInfo, BADGES, cu
 import { isDue, applyAnswer, newCard, MAX_BOX } from './srs.js';
 import { TOPICS, checkNumber } from './mathgen.js';
 import { createPad } from './pad.js';
+import { EXPLAIN, explainKey } from './erklaerung.js';
 import { recognizeImage, parseVocab, splitSentences, tokenize, wordCore, suggestClozes } from './ocr.js';
 import { LEHRPLAN, LEHRPLAN_QUELLE } from './lehrplan.js';
 import { CATALOG, DEFAULT_SUBJECTS, LEHRPLAN_EXTRA } from './faecher.js';
@@ -590,7 +591,7 @@ function startMath(topicId, from) {
   let topic = TOPICS.find(t => t.id === topicId);
   if (!topic && topicId?.startsWith('mix:')) {
     const e = examById(topicId.slice(4)), list = (e?.topics || []).map(id => TOPICS.find(t => t.id === id)).filter(Boolean);
-    if (list.length) topic = { id: topicId, name: 'Mathe-Mix', icon: '🧮', gen: () => list[Math.floor(Math.random() * list.length)].gen() };
+    if (list.length) topic = { id: topicId, name: 'Mathe-Mix', icon: '🧮', gen: () => { const tp = list[Math.floor(Math.random() * list.length)]; return { ...tp.gen(), topicId: tp.id }; } };
   }
   if (!topic) return go('#/fach/mathe');
   const back = from === 'plan' ? '#/plan' : '#/fach/mathe';
@@ -601,6 +602,7 @@ function startMath(topicId, from) {
 }
 function nextMathTask() {
   S.task = S.topic.gen();
+  S.task.topicId = S.task.topicId || S.topic.id;
   S.checked = false;
   renderMathTask();
 }
@@ -610,7 +612,8 @@ function renderMathTask() {
   view.innerHTML = `${progressBar(S.n / S.total)}
     <div class="session-meta" style="justify-content:space-between">${S.topic.icon} Aufgabe ${S.n + 1} von ${S.total}
       <button class="pen-toggle ${pen ? 'on' : ''}" data-act="togglePen">✏️ Stift ${pen ? 'an' : 'aus'}</button></div>
-    <div class="card math-q"><div class="prompt">${t.prompt}</div><div class="expr ${t.text ? 'text' : ''}">${t.question}</div></div>
+    <div class="card math-q"><div class="prompt">${t.prompt}</div><div class="expr ${t.text ? 'text' : ''}">${t.question}</div>
+      ${EXPLAIN[explainKey(t.topicId, t)] ? '<button type="button" class="explain-btn" data-act="mathExplain">💡 Erklärung</button>' : ''}</div>
     ${pen ? '<div id="padBox"></div>' : ''}
     <form id="mf" class="math-inputs ${pen ? 'pen' : ''}">
       ${t.inputs.map((inp, i) => `<label class="math-in"><span>${inp.label}</span><input class="input" name="a${i}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" ${pen ? 'placeholder="✏️"' : ''}>${inp.unit ? `<em>${inp.unit}</em>` : ''}</label>`).join('')}
@@ -630,6 +633,25 @@ function renderMathTask() {
   });
   if (!pen) $('#mf input').focus();
 }
+A.mathExplain = () => {
+  const t = S.task, e = EXPLAIN[explainKey(t.topicId, t)];
+  if (!e) return;
+  const canTip = !S.checked && t.steps.length > 1;
+  modal(`<h2>💡 ${e.title}</h2>
+    <div class="explain">${e.rule}
+      <h3>Beispiel</h3>${e.example}
+      ${e.mistakes?.length ? `<h3>Typische Fehler</h3><ul class="mistakes">${e.mistakes.map(m => `<li>${m}</li>`).join('')}</ul>` : ''}
+      ${S.checked ? `<h3>Lösungsweg dieser Aufgabe</h3><ol class="steps">${t.steps.map(x => `<li>${x}</li>`).join('')}</ol>`
+        : canTip ? `<div id="tipBox"><button type="button" class="btn small" data-act="mathTip">🔍 Tipp: ersten Schritt zeigen</button></div>` : ''}
+    </div>
+    <div class="row" style="margin-top:14px"><button class="btn primary" data-close>Verstanden – weiterrechnen</button></div>`);
+};
+A.mathTip = el => {
+  const st = S.task.steps;
+  // Ist der erste Schritt nur eine Überschrift („…:“), gehört die Rechnung dazu
+  const tip = st[0].trim().endsWith(':') && st.length > 2 ? `${st[0]}<br>${st[1]}` : st[0];
+  el.closest('#tipBox').innerHTML = `<div class="feedback neutral" style="margin-top:4px"><b>Erster Schritt:</b> ${tip}</div>`;
+};
 A.togglePen = () => {
   data.settings.penMode = !penMode(); save();
   if (S?.kind === 'math' && !S.checked) renderMathTask();

@@ -364,3 +364,16 @@ input[type=date].input { min-height: 52px; }
 .pick span { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 12px; background: var(--card); font-size: 22px; border: 2px solid transparent; }
 .pick span.dot { border-radius: 50%; width: 34px; height: 34px; }
 .pick input:checked + span { border-color: var(--text); }
+
+/* Erklärungen */
+.explain-btn { margin-top: 14px; border: 0; font: inherit; font-size: 15px; font-weight: 600; padding: 8px 16px; border-radius: 99px; cursor: pointer;
+  background: #fff4d6; color: #92400e; }
+@media (prefers-color-scheme: dark) { .explain-btn { background: #3b2a0a; color: #fcd34d; } }
+.explain { font-size: 16px; }
+.explain h3 { margin: 16px 0 6px; font-size: 15px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.explain p { margin: 6px 0; }
+.explain ul, .explain ol { padding-left: 22px; margin: 6px 0; }
+.explain li { margin: 4px 0; }
+.explain .formula { font-size: 19px; font-weight: 700; text-align: center; padding: 8px; background: var(--card); border-radius: 12px; }
+.ex-box { background: var(--card); border-radius: 14px; padding: 12px 14px; box-shadow: var(--shadow); font-size: 17px; line-height: 1.9; border-left: 4px solid var(--accent); }
+.mistakes li::marker { content: '⚠️ '; }
