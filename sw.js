@@ -1,8 +1,8 @@
 // Service Worker: macht die App offline nutzbar.
-const VERSION = 'lernbox-v13';
+const VERSION = 'lernbox-v14';
 const SHELL = [
   './', 'index.html', 'style.css', 'manifest.webmanifest',
-  'js/app.js', 'js/store.js', 'js/srs.js', 'js/mathgen.js', 'js/ocr.js', 'js/lehrplan.js', 'js/plan.js', 'js/pad.js', 'js/faecher.js', 'js/erklaerung.js', 'js/speech.js', 'js/wiki.js', 'js/sync.js', 'js/konjugation.js', 'js/zeitstrahl.js', 'js/challenges.js', 'js/pet.js',
+  'js/app.js', 'js/store.js', 'js/srs.js', 'js/mathgen.js', 'js/ocr.js', 'js/lehrplan.js', 'js/plan.js', 'js/pad.js', 'js/faecher.js', 'js/erklaerung.js', 'js/speech.js', 'js/wiki.js', 'js/sync.js', 'js/konjugation.js', 'js/zeitstrahl.js', 'js/challenges.js', 'js/pet.js', 'js/sound.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];
 

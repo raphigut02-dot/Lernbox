@@ -21,6 +21,12 @@ function defaults() {
     petBuys: [],
     petFeeds: [],
     goals: {},
+    focus: null,
+    focusLog: [],
+    chests: [],
+    journal: [],
+    freezeUsed: [],
+    eveningDone: {},
     cards: [],
     stats: {
       xp: 0, streak: 0, bestStreak: 0, lastGoalDay: null, days: {}, subjects: {},
@@ -33,12 +39,12 @@ function defaults() {
 
 function merge(base, loaded) {
   const out = { ...base, ...loaded };
-  for (const k of ['stats', 'settings', 'badges', 'mathLog', 'planDone', 'mathStats', 'deleted', 'history', 'challengesDone', 'goals']) out[k] = { ...base[k], ...(loaded[k] || {}) };
+  for (const k of ['stats', 'settings', 'badges', 'mathLog', 'planDone', 'mathStats', 'deleted', 'history', 'challengesDone', 'goals', 'eveningDone']) out[k] = { ...base[k], ...(loaded[k] || {}) };
   out.decks = Array.isArray(loaded.decks) ? loaded.decks : [];
   out.cards = Array.isArray(loaded.cards) ? loaded.cards : [];
   out.exams = Array.isArray(loaded.exams) ? loaded.exams : [];
   out.customSubjects = Array.isArray(loaded.customSubjects) ? loaded.customSubjects : [];
-  for (const k of ['todos', 'grades', 'tests', 'customVerbs', 'petBuys', 'petFeeds']) out[k] = Array.isArray(loaded[k]) ? loaded[k] : [];
+  for (const k of ['todos', 'grades', 'tests', 'customVerbs', 'petBuys', 'petFeeds', 'focusLog', 'chests', 'journal', 'freezeUsed']) out[k] = Array.isArray(loaded[k]) ? loaded[k] : [];
   return out;
 }
 
@@ -75,15 +81,22 @@ export function levelInfo(xp) {
   return { level, from, to, progress: (xp - from) / (to - from) };
 }
 
+// Streak-Schutz („Freeze“): im Haustier-Shop gekauft, rettet einen ausgelassenen Tag – höchstens einmal pro Woche
+export const freezesOwned = () => (data.petBuys || []).filter(b => b.item === 'freeze').length;
+export const freezesLeft = () => Math.max(0, freezesOwned() - (data.freezeUsed || []).length);
+export const freezeAvailable = t => freezesLeft() > 0 && !(data.freezeUsed || []).some(f => f.date > addDays(t, -7));
+
 export function currentStreak() {
   const s = data.stats, t = todayStr();
-  return (s.lastGoalDay === t || s.lastGoalDay === addDays(t, -1)) ? s.streak : 0;
+  if (s.lastGoalDay === t || s.lastGoalDay === addDays(t, -1)) return s.streak;
+  if (s.lastGoalDay === addDays(t, -2) && freezeAvailable(t)) return s.streak; // wird beim nächsten Tagesziel gerettet
+  return 0;
 }
 
 // Bonus-XP aus geschafften Wochen-Challenges (je 100 XP) – wird zu den Lern-XP addiert
 // Tagesziel eines Tages (wird automatisch festgelegt, siehe ensureTodayGoal in app.js)
 export const goalFor = d => data.goals?.[d] || data.settings.goal || 20;
-export const bonusXP = () => Object.values(data.challengesDone || {}).reduce((n, list) => n + list.length * 100, 0);
+export const bonusXP = () => Object.values(data.challengesDone || {}).reduce((n, list) => n + list.length * 100, 0) + (data.chests || []).reduce((n, c) => n + (c.xp || 0), 0);
 export const totalXP = () => (data.stats.xp || 0) + bonusXP();
 
 export const BADGES = [
@@ -142,11 +155,17 @@ export function recordAnswer(ok, subject, kind = 'card', { helped = false, topic
   if (ok) {
     const key = kind === 'math' ? (helped ? null : 'ms') : ({ hear: 'hear', conj: 'conj', time: 'time' })[kind];
     if (key) h[key] = (h[key] || 0) + 1;
+    if (data.focus && Date.now() < data.focus.endAt) h.fc = (h.fc || 0) + 1; // Fokuszeit: doppelte Münzen
   }
   if (subject) st.subjects[subject] = (st.subjects[subject] || 0) + 1;
-  let goalReached = false;
+  let goalReached = false, freezeUsedNow = false;
   if (st.days[t] >= goalFor(t) && st.lastGoalDay !== t) {
-    st.streak = st.lastGoalDay === addDays(t, -1) ? st.streak + 1 : 1;
+    if (st.lastGoalDay === addDays(t, -1)) st.streak++;
+    else if (st.lastGoalDay === addDays(t, -2) && freezeAvailable(t)) {
+      st.streak++; freezeUsedNow = true;
+      data.freezeUsed = data.freezeUsed || [];
+      data.freezeUsed.push({ id: 'freeze-' + addDays(t, -1), date: addDays(t, -1), upd: Date.now() });
+    } else st.streak = 1;
     st.bestStreak = Math.max(st.bestStreak, st.streak);
     st.lastGoalDay = t;
     goalReached = true;
@@ -154,7 +173,7 @@ export function recordAnswer(ok, subject, kind = 'card', { helped = false, topic
   const after = levelInfo(totalXP()).level;
   const badges = checkBadges();
   save();
-  return { xp, goalReached, levelUp: after > before ? after : 0, badges };
+  return { ok, xp, goalReached, levelUp: after > before ? after : 0, badges, freezeUsed: freezeUsedNow, level: after };
 }
 
 export function exportJSON() {

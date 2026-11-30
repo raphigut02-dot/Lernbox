@@ -18,6 +18,7 @@ export function applyAnswer(card, ok) {
   }
   card.seen = (card.seen || 0) + 1;
   if (!card.firstSeen) card.firstSeen = todayStr();
+  card.last = todayStr();
 }
 
 export function newCard(deckId, front, back, id) {

@@ -1,4 +1,5 @@
-import { totalXP, bonusXP, goalFor } from './store.js';
+import { totalXP, bonusXP, goalFor, freezesLeft, freezeAvailable } from './store.js';
+import { play } from './sound.js';
 import { data, save, uid, todayStr, addDays, recordAnswer, levelInfo, BADGES, currentStreak, exportJSON, importJSON, resetAll, checkBadges } from './store.js';
 import { isDue, applyAnswer, newCard, MAX_BOX } from './srs.js';
 import { TOPICS, checkNumber } from './mathgen.js';
@@ -111,7 +112,8 @@ function nextCelebration() {
     const f = document.createElement('i');
     f.className = 'confetti';
     f.style.left = Math.random() * 100 + 'vw';
-    f.style.background = colors[i % colors.length];
+    const lvl = levelInfo(totalXP()).level, fancy = lvl >= 10 ? ['⭐', '🌈', '💎', '✨'] : lvl >= 5 ? ['⭐', '✨'] : null;
+    if (fancy && i % 3 === 0) { f.textContent = fancy[i % fancy.length]; f.classList.add('emoji'); } else f.style.background = colors[i % colors.length];
     f.style.animationDuration = 1.6 + Math.random() * 1.6 + 's';
     f.style.animationDelay = Math.random() * 0.4 + 's';
     document.body.appendChild(f);
@@ -122,7 +124,10 @@ function nextCelebration() {
   el.addEventListener('click', done);
 }
 function handleEvents(ev) {
-  if (ev.goalReached) celebrate('🎯', 'Tagesziel geschafft!', `🔥 ${plural(currentStreak(), 'Tag', 'Tage')} in Folge`);
+  if (ev.ok !== undefined) sound(ev.ok ? 'ok' : 'bad');
+  if (ev.freezeUsed) celebrate('❄️', 'Streak gerettet!', 'Dein Streak-Schutz hat den ausgelassenen Tag aufgefangen.');
+  if (ev.goalReached) { sound('goal'); celebrate('🎯', 'Tagesziel geschafft!', `🔥 ${plural(currentStreak(), 'Tag', 'Tage')} in Folge${chestToday() ? '' : ' · 🎁 Überraschungskiste wartet!'}`); }
+  if (ev.levelUp) sound('level');
   if (ev.levelUp) celebrate('⭐', `Level ${ev.levelUp}!`, 'Du wirst immer besser.');
   for (const b of ev.badges) celebrate(b.icon, `Abzeichen: ${b.name}`, b.desc);
   $('#streakPill').textContent = `🔥 ${currentStreak()}`;
@@ -164,6 +169,8 @@ function route() {
     case 'noten': return renderGrades();
     case 'stundenplan': return renderTimetable();
     case 'bericht': return renderReport();
+    case 'fokus': return renderFocus();
+    case 'tagebuch': return renderJournal();
     case 'erfolge': return renderAchievements();
     case 'einstellungen': return renderSettings();
     default: return renderHome();
@@ -207,12 +214,16 @@ function renderHome() {
       <div class="hero-text">
         <p class="hello">${greeting()}${name ? ', ' + esc(name) : ''}!</p>
         <h2>${t >= goal ? 'Tagesziel geschafft 🎉' : t === 0 ? 'Bereit für heute?' : `Noch ${goal - t} bis zum Tagesziel`}</h2>
-        <div class="chips"><span class="chip">🔥 ${plural(streak, 'Tag', 'Tage')}</span><span class="chip">⭐ Level ${lv.level}</span><span class="chip">${totalXP()} XP</span></div>
+        <div class="chips"><span class="chip">🔥 ${plural(streak, 'Tag', 'Tage')}</span><span class="chip">⭐ Level ${lv.level}</span><span class="chip">${totalXP()} XP</span>${freezesLeft() ? `<span class="chip">❄️ ${freezesLeft()}</span>` : ''}<a class="chip chip-link" href="#/fokus">🍅 ${focusActive() ? 'läuft' : 'Fokus'}</a></div>
       </div>
       <div class="ring" style="--p:${Math.min(1, t / goal)}"><span>${t}/${goal}</span></div>
     </section>
     ${data.goalWhy?.date === todayStr() ? `<p class="goal-why">🎯 Tagesziel heute: <b>${goal} Antworten</b> – wegen: ${esc(data.goalWhy.text)}</p>` : ''}
     ${data.decks.length ? homePlanHTML() : ''}
+    ${nudgeHTML()}
+    ${chestHTML()}
+    ${eveningHTML()}
+    ${journalPromptHTML()}
     ${homeTodosHTML()}
     ${homeTomorrowHTML()}
     ${data.decks.length ? `<div class="home-duo">${petCardHTML()}${errorBtnHTML()}</div>${challengesHTML(true)}` : ''}
@@ -368,6 +379,7 @@ function cardEditor(deckId, card) {
   modal(`<h2>${card ? 'Karte bearbeiten' : 'Neue Karte'}</h2>
     <form id="f"><div class="field"><label>${esc(l1)}</label><textarea class="input" name="front" rows="2" required style="min-height:70px">${esc(card?.front)}</textarea></div>
     <div class="field"><label>${esc(l2)}</label><textarea class="input" name="back" rows="2" required style="min-height:70px">${esc(card?.back)}</textarea></div>
+    <div class="field"><label>💡 Eselsbrücke (optional)</label><input class="input" name="memo" value="${esc(card?.memo || '')}" maxlength="200" placeholder="Merkhilfe, erscheint bei Fehlern"></div>
     ${d.type === 'vokabel' ? '<p class="muted small">Tipp: Mehrere richtige Antworten mit Komma trennen, z. B. „schön, hübsch“.</p>' : ''}
     ${card ? `<div class="row" style="justify-content:flex-start;margin-bottom:10px">${speakBtn(card.front, speakLang(d))}${wikiBtn(card, d)}</div>` : ''}
     <div class="row">${card ? '<button type="button" class="btn danger" data-act="deleteCard">Löschen</button><span style="flex:1"></span>' : ''}
@@ -380,9 +392,10 @@ function cardEditor(deckId, card) {
       e.preventDefault();
       const front = f.front.value.trim(), back = f.back.value.trim();
       if (!front || !back) return;
-      if (card) { card.front = front; card.back = back; card.upd = Date.now(); save(); close(); }
+      const memo = f.memo.value.trim();
+      if (card) { card.front = front; card.back = back; card.memo = memo; card.upd = Date.now(); save(); close(); }
       else {
-        data.cards.push(newCard(deckId, front, back, uid())); save();
+        data.cards.push({ ...newCard(deckId, front, back, uid()), ...(memo ? { memo } : {}) }); save();
         f.reset(); f.front.focus(); toast('Karte gespeichert', 1200);
       }
       renderDeck(deckId);
@@ -416,6 +429,10 @@ function startLearn(target, free) {
     back = '#/fehler'; title = 'Fehlertraining' + (k && SUBJECTS[k] ? ': ' + SUBJECTS[k].name : ''); color = SUBJECTS[k]?.color;
     var errorMode = true;
   }
+  else if (target === 'abend') {
+    cards = shuffle(data.cards.filter(c => c.last === todayStr())).slice(0, 5); back = '#/'; title = '🌙 Abend-Wiederholung';
+    free = true; var eveKey = todayStr();
+  }
   else { const d = deckById(target); if (!d) return go('#/'); cards = cardsOfDeck(d.id); back = '#/stapel/' + d.id; title = d.name; color = SUBJECTS[d.subject].color; }
   setHeader(title || 'Lernen', back, color);
   setFocus(true);
@@ -429,7 +446,13 @@ function startLearn(target, free) {
   }
   const ordered = free ? shuffle(pool) : [...shuffle(pool.filter(c => c.seen)), ...shuffle(pool.filter(c => !c.seen))];
   const queue = ordered.slice(0, free ? 40 : 30).map(c => ({ id: c.id, rev: directionFor(deckById(c.deckId)), retry: false }));
-  S = { kind: 'learn', queue, total: queue.length, done: 0, right: 0, wrong: 0, xp: 0, free, back, flipped: false };
+  // Schwache Stelle zuerst: bis zu 3 Fehlerkarten aus demselben Bereich an den Anfang
+  if (!free && !errorMode) {
+    const weak = cards.filter(isErrorCard).sort((a, b) => (b.wrong || 0) - (a.wrong || 0)).slice(0, 3), ids = new Set(weak.map(c => c.id));
+    for (let i = queue.length - 1; i >= 0; i--) if (ids.has(queue[i].id)) queue.splice(i, 1);
+    queue.unshift(...weak.map(c => ({ id: c.id, rev: directionFor(deckById(c.deckId)), retry: false, weak: true })));
+  }
+  S = { kind: 'learn', queue, total: queue.length, done: 0, right: 0, wrong: 0, xp: 0, free, back, flipped: false, eveKey };
   renderLearnCard();
 }
 
@@ -528,7 +551,7 @@ function renderLearnCard() {
   const pen = penMode();
   S.answered = false;
   const head = `${progressBar(S.done / (S.done + S.queue.length))}
-    <div class="session-meta">${SUBJECTS[d.subject].icon} ${esc(d.name)} ${it.retry ? '<span class="tag">Nochmal</span>' : ''}${S.free ? '<span class="tag">Freies Üben</span>' : ''}</div>`;
+    <div class="session-meta">${SUBJECTS[d.subject].icon} ${esc(d.name)} ${it.retry ? '<span class="tag">Nochmal</span>' : ''}${it.weak ? '<span class="tag weak">🧠 Schwache Stelle</span>' : ''}${S.free && !S.eveKey ? '<span class="tag">Freies Üben</span>' : ''}</div>`;
 
   // Neue Karte: zuerst einprägen (keine Punkte), wird kurz danach abgefragt
   if (!S.free && !c.seen && !it.shown) {
@@ -593,7 +616,8 @@ function askResult(ok, html) {
   S.done++;
   save();
   const { card, deck, lang, foreign } = S.ask;
-  const extra = `${foreign ? speakBtn(card.front, lang) : ''}${wikiBtn(card, deck)}`;
+  if (!ok) $('#afb').insertAdjacentHTML('beforeend', memoHTML(card));
+  const extra = `${foreign ? speakBtn(card.front, lang) : ''}${wikiBtn(card, deck)}${!ok ? `<button type="button" class="wiki-btn" data-act="memoAdd" data-id="${card.id}">✍️ ${card.memo ? 'Eselsbrücke ändern' : 'Eselsbrücke'}</button>` : ''}`;
   $('#abtn').innerHTML = `${extra ? `<div class="row" style="justify-content:center;margin-bottom:10px">${extra}</div>` : ''}<button type="button" class="btn primary" style="width:100%" data-act="learnNext">Weiter →</button>`;
   $('#abtn').className = '';
   if (foreign && lang && data.settings.autoSpeak) speak(card.front, lang);
@@ -632,6 +656,7 @@ A.learnNext = () => (S.queue.length ? renderLearnCard() : renderLearnEnd());
 
 function renderLearnEnd() {
   if (S.planKey) { data.planDone[S.planKey] = true; save(); }
+  if (S.eveKey) { data.eveningDone = data.eveningDone || {}; data.eveningDone[S.eveKey] = true; save(); }
   const total = S.right + S.wrong, pct = total ? Math.round(S.right / total * 100) : 0;
   renderEnd(pct >= 90 ? '🏆' : pct >= 60 ? '💪' : '🌱', pct >= 90 ? 'Super gemacht!' : pct >= 60 ? 'Gut gemacht!' : 'Dranbleiben lohnt sich!',
     [`${S.right} von ${total} sofort gewusst (${pct} %)`, S.free ? 'Freies Üben – der Lernplan bleibt unverändert.' : 'Nicht gewusste Karten kommen bald wieder.'], S.back);
@@ -1071,6 +1096,7 @@ function examCardHTML(e, p) {
     ${p.cards.length ? `<div class="bar" style="height:10px;margin-top:12px"><i style="width:${pct}%;background:var(--c)"></i></div>
     <div class="exam-stats"><span><b>${p.learned}</b> gut gelernt</span><span><b>${p.inWork}</b> in Arbeit</span><span><b>${p.unseen}</b> neu</span></div>` : ''}
     <p class="small" style="margin:10px 0 6px">${status}</p>
+    ${examForecast(e, p)}
     <div class="chips-row">${decks.map(d => `<span class="tchip">${esc(d.name)}</span>`).join('')}${(e.topics || []).map(t => `<span class="tchip">📐 ${esc(topicName(t))}</span>`).join('')}</div>
     ${!p.isExamDay ? `<details class="days"><summary>Plan bis zur ${esc(EXAM_TYPES[e.type] || 'Schularbeit')} (${plural(p.days.length, 'Lerntag', 'Lerntage')})</summary><ul>${days}</ul></details>` : ''}
     <div class="row" style="justify-content:flex-end;margin-top:8px;flex-wrap:wrap"><a class="btn small primary" href="#/probe/${e.id}">📝 Probe-Schularbeit</a><a class="btn small" href="#/plan/bearbeiten/${e.id}">Bearbeiten</a><button class="btn small danger" data-act="deleteExam" data-id="${e.id}">Löschen</button></div>
@@ -1727,6 +1753,10 @@ function renderPet(tab = '') {
   } else if (tab === 'shop') {
     body = `<h3 class="section-title">Zubehör</h3><div class="shop-grid">${SHOP_ACC.map(a => owns(a.id) ? `<button class="shop-item owned" data-act="petWear" data-v="${a.e}"><span class="big">${a.e}</span><b>${a.n}</b><span class="price">${p.acc === a.e ? '✓ angezogen' : 'gekauft – anziehen'}</span></button>`
         : `<button class="shop-item" data-act="petBuy" data-id="${a.id}" ${coins() < a.price ? 'disabled' : ''}><span class="big">${a.e}</span><b>${a.n}</b><span class="price">🪙 ${a.price}</span></button>`).join('')}</div>
+      <h3 class="section-title">Streak-Schutz</h3>
+      <div class="card freeze-card"><span class="big">❄️</span><div style="flex:1"><b>Streak-Schutz</b> · du hast ${freezesLeft()}/2
+        <div class="muted small">Rettet deinen Streak, wenn du einen Tag auslässt – höchstens einmal pro Woche, wird automatisch eingesetzt.</div></div>
+        <button class="btn small primary" data-act="buyFreeze" ${coins() < FREEZE_PRICE || freezesLeft() >= 2 ? 'disabled' : ''}>🪙 ${FREEZE_PRICE}</button></div>
       <h3 class="section-title">Hintergründe</h3><div class="shop-grid">${BACKGROUNDS.map(b => (b.price === 0 || owns(b.id)) ? `<button class="shop-item owned" data-act="petBg" data-v="${b.id}"><span class="bg-prev" style="background:${b.css}"></span><b>${b.n}</b><span class="price">${(p.bg || 'wiese') === b.id ? '✓ aktiv' : 'verwenden'}</span></button>`
         : `<button class="shop-item" data-act="petBuy" data-id="${b.id}" ${coins() < b.price ? 'disabled' : ''}><span class="bg-prev" style="background:${b.css}"></span><b>${b.n}</b><span class="price">🪙 ${b.price}</span></button>`).join('')}</div>`;
   } else {
@@ -1735,7 +1765,7 @@ function renderPet(tab = '') {
       <h3 class="section-title">Zubehör tragen</h3><div class="pet-pick">
         <button class="btn ${!p.acc ? 'primary' : ''}" data-act="petWear" data-v="">ohne</button>
         ${ACCESSORIES.map(([l, e, n]) => lvl.level >= l ? `<button class="btn ${p.acc === e ? 'primary' : ''}" data-act="petWear" data-v="${e}">${e} ${n}</button>` : `<button class="btn" disabled>🔒 ${n} (Level ${l})</button>`).join('')}
-        ${SHOP_ACC.filter(a => owns(a.id)).map(a => `<button class="btn ${p.acc === a.e ? 'primary' : ''}" data-act="petWear" data-v="${a.e}">${a.e} ${a.n}</button>`).join('')}</div>
+        ${[...SHOP_ACC, ...RARE].filter(a => owns(a.id)).map(a => `<button class="btn ${p.acc === a.e ? 'primary' : ''}" data-act="petWear" data-v="${a.e}">${a.e} ${a.n}</button>`).join('')}</div>
       <p class="muted small">Weiteres Zubehör gibt es im Shop oder ab einem höheren Level.</p>`;
   }
   view.innerHTML = nav + head + body;
@@ -2104,17 +2134,200 @@ const goalToday = () => goalFor(todayStr());
 function coinsEarned() {
   const goalDays = Object.entries(data.stats.days).filter(([d, n]) => n >= goalFor(d)).length;
   const challenges = Object.values(data.challengesDone || {}).reduce((n, l) => n + l.length, 0);
-  return (data.stats.totalCorrect || 0) + goalDays * 10 + challenges * 20 + Object.keys(data.badges).length * 30;
+  const focusBonus = Object.values(data.history).reduce((n, h) => n + (h.fc || 0), 0) + (data.focusLog || []).length * 15;
+  const chestCoins = (data.chests || []).reduce((n, c) => n + (c.coins || 0), 0);
+  return (data.stats.totalCorrect || 0) + goalDays * 10 + challenges * 20 + Object.keys(data.badges).length * 30 + focusBonus + chestCoins + (data.journal || []).length * 5;
 }
 const coinsSpent = () => (data.petBuys || []).reduce((n, b) => n + b.price, 0) + (data.petFeeds || []).reduce((n, f) => n + f.price, 0);
 const coins = () => Math.max(0, coinsEarned() - coinsSpent());
-const owns = id => (data.petBuys || []).some(b => b.item === id);
+const owns = id => (data.petBuys || []).some(b => b.item === id) || (data.chests || []).some(c => c.item === id);
 function petJoy() {
   const now = Date.now(), t = todayStr();
   let j = (data.stats.days[t] || 0) >= goalToday() ? 30 : (data.stats.days[t] || 0) > 0 ? 15 : 0;
   for (const f of data.petFeeds || []) { const age = (now - f.at) / 864e5; if (age < 3) j += f.joy * (1 - age / 3); }
   return Math.min(100, Math.round(j));
 }
+
+/* ========== 1. Fokus-Timer (Pomodoro) ========== */
+const focusActive = () => data.focus && Date.now() < data.focus.endAt;
+function renderFocus() {
+  setHeader('Fokus-Timer', '#/');
+  const p = data.settings.pet, st = petState(levelInfo(totalXP()).level, p?.species || 'drache');
+  const today = (data.focusLog || []).filter(f => f.date === todayStr()).length;
+  if (focusActive()) {
+    view.innerHTML = `<div class="card center focus-card"><div class="focus-ring" id="fring"><span id="ftime">–</span></div>
+        <p style="margin:14px 0 4px"><b>Fokuszeit läuft!</b> Jede richtige Antwort bringt jetzt <b>doppelte Münzen</b> 🪙🪙</p>
+        <p class="muted small" style="margin:0">${st.emoji}📚 ${esc(p?.name || 'Dein Haustier')} lernt mit dir. Handy weglegen, nur die Lernbox!</p></div>
+      <div class="stack" style="margin-top:14px"><a class="btn primary" href="#/">📚 Jetzt lernen</a><a class="btn" href="#/plan">📅 Zum Lernplan</a><button class="btn danger" data-act="focusStop">Fokuszeit abbrechen</button></div>`;
+    tickFocus();
+  } else {
+    view.innerHTML = `<div class="card center"><div class="big-emoji">🍅</div><h2 style="margin:6px 0">Konzentriert lernen</h2>
+        <p class="muted" style="margin-top:0">Stell den Timer, lern ohne Ablenkung – danach 5 Minuten Pause. In der Fokuszeit gibt es <b>doppelte Münzen</b>, und jede geschaffte Runde bringt <b>+15 🪙</b>.</p></div>
+      <h3 class="section-title">Wie lange?</h3>
+      <div class="source-grid">${[[15, 'Kurz'], [25, 'Klassisch'], [45, 'Lang']].map(([m, l]) => `<button class="source" data-act="focusStart" data-v="${m}"><span>${m}</span>Minuten<small>${l}</small></button>`).join('')}</div>
+      <p class="muted small center">Heute geschafft: ${plural(today, 'Fokusrunde', 'Fokusrunden')}</p>`;
+  }
+}
+A.focusStart = el => { const m = +el.dataset.v; data.focus = { start: Date.now(), endAt: Date.now() + m * 60000, min: m }; save(); renderFocus(); };
+A.focusStop = () => { if (confirm('Fokuszeit wirklich abbrechen? Dann gibt es keine Bonus-Münzen für diese Runde.')) { data.focus = null; save(); renderFocus(); } };
+function tickFocus() {
+  if (data.focus && Date.now() >= data.focus.endAt) {
+    const f = data.focus; data.focus = null;
+    data.focusLog = data.focusLog || [];
+    data.focusLog.push({ id: 'fk-' + f.start, date: todayStr(), min: f.min, upd: Date.now() });
+    save(); sound('goal');
+    celebrate('🍅', 'Fokuszeit geschafft!', `${f.min} Minuten konzentriert · +15 🪙 · Jetzt 5 Minuten Pause!`);
+    if (location.hash.startsWith('#/fokus')) renderFocus();
+  }
+  const pill = $('#focusPill');
+  if (focusActive()) {
+    const left = data.focus.endAt - Date.now(), m = Math.floor(left / 60000), s = Math.floor(left / 1000) % 60, txt = `${m}:${String(s).padStart(2, '0')}`;
+    pill.hidden = false; pill.textContent = `🍅 ${txt}`;
+    const t = $('#ftime'); if (t) t.textContent = txt;
+    const r = $('#fring'); if (r) r.style.setProperty('--p', 1 - left / (data.focus.min * 60000));
+  } else pill.hidden = true;
+}
+
+/* ========== 3. Abend-Wiederholung ========== */
+function eveningHTML() {
+  const t = todayStr();
+  if (new Date().getHours() < 18 || data.eveningDone?.[t]) return '';
+  const n = data.cards.filter(c => c.last === t).length;
+  if (n < 3) return '';
+  return `<a class="plan-banner" href="#/lernen/abend" style="--c:#6366f1"><div><b>🌙 Abend-Wiederholung: 5 Karten von heute</b><div class="muted small">Vor dem Schlafen nochmal wiederholen – so bleibt es besonders gut hängen.</div></div><b class="go">→</b></a>`;
+}
+
+/* ========== 4. Schularbeits-Prognose ========== */
+function examForecast(e, p) {
+  if (!p.cards.length || p.isExamDay) return '';
+  const t = todayStr(), last14 = Array.from({ length: 14 }, (_, i) => addDays(t, -i));
+  const pace = last14.reduce((n, d) => n + (data.stats.days[d] || 0), 0) / 14;
+  const all = last14.reduce((n, d) => n + (data.history[d]?.a || 0), 0), subj = last14.reduce((n, d) => n + (data.history[d]?.s?.[e.subject]?.a || 0), 0);
+  const share = all ? Math.max(0.25, subj / all) : 0.5;
+  const open = p.unseen + p.inWork, needed = p.unseen * 2 + p.inWork * 1.5;
+  if (!open) return `<p class="small forecast ok">📈 Prognose: alles gut gelernt – jetzt nur noch wiederholen!</p>`;
+  const perDay0 = Math.ceil(needed / Math.max(1, p.days.length));
+  if (last14.filter(d => data.stats.days[d] > 0).length < 3) return `<p class="small forecast mid">📈 Für eine Prognose fehlen noch Lerntage (ab 3 Tagen). Tipp: Mit ca. <b>${perDay0} Antworten pro Tag</b> in ${esc(SUBJECTS[e.subject].name)} bist du gut vorbereitet.</p>`;
+  const expected = pace * share * p.days.length, f = needed ? Math.min(1, expected / needed) : 1;
+  const proj = Math.round((p.learned + f * open) / p.cards.length * 100);
+  const perDay = Math.ceil(needed / Math.max(1, p.days.length));
+  return `<p class="small forecast ${proj >= 85 ? 'ok' : proj >= 60 ? 'mid' : 'low'}">📈 Prognose: ca. <b>${proj} %</b> gut gelernt bis zur ${esc(EXAM_TYPES[e.type] || 'Schularbeit')}, wenn du so weiterlernst.${proj < 95 ? ` Tipp: Mit ca. <b>${perDay} Antworten pro Tag</b> in ${esc(SUBJECTS[e.subject].name)} schaffst du fast 100 %.` : ''}</p>`;
+}
+
+/* ========== 5. Eselsbrücken ========== */
+A.memoAdd = el => {
+  const c = cardById(el.dataset.id);
+  if (!c) return;
+  modal(`<h2>✍️ Eselsbrücke</h2><p class="muted small" style="margin-top:-6px">${esc(c.front)} → <b>${esc(c.back)}</b></p>
+    <form id="f"><textarea class="input" name="memo" style="min-height:90px" maxlength="200" placeholder="z. B. „Mitochondrien = Mini-Kraftwerke“ oder ein lustiger Reim">${esc(c.memo || '')}</textarea>
+    <p class="muted small">Die Eselsbrücke erscheint, wenn du diese Karte das nächste Mal falsch hast.</p>
+    <div class="row"><button type="button" class="btn ghost" data-close>Abbrechen</button><button class="btn primary">Speichern</button></div></form>`,
+  (m, close) => $('#f', m).addEventListener('submit', e => { e.preventDefault(); c.memo = e.target.memo.value.trim(); c.upd = Date.now(); save(); close(); toast('💡 Eselsbrücke gespeichert'); }));
+};
+const memoHTML = c => (c.memo ? `<div class="memo">💡 <b>Deine Eselsbrücke:</b> ${esc(c.memo)}</div>` : '');
+
+/* ========== 6. Streak-Schutz ========== */
+const FREEZE_PRICE = 60;
+A.buyFreeze = () => {
+  if (freezesLeft() >= 2) return toast('Du hast schon 2 Streak-Schutze – mehr geht nicht.');
+  if (coins() < FREEZE_PRICE) return toast('Dafür fehlen dir noch Münzen.');
+  data.petBuys = data.petBuys || [];
+  data.petBuys.push({ id: uid(), item: 'freeze', price: FREEZE_PRICE, upd: Date.now() });
+  save(); sound('chest'); toast('❄️ Streak-Schutz gekauft!'); renderPet('shop');
+};
+
+/* ========== 7. Überraschungskiste ========== */
+const RARE = [{ id: 'einhorn', e: '🦄', n: 'Einhorn-Horn' }, { id: 'diamant', e: '💎', n: 'Diamant' }, { id: 'regenbogen', e: '🌈', n: 'Regenbogen' }, { id: 'rakete', e: '🚀', n: 'Rakete' }];
+const chestToday = () => (data.chests || []).find(c => c.date === todayStr());
+function chestHTML() {
+  const t = todayStr();
+  if ((data.stats.days[t] || 0) < goalToday() || chestToday()) return '';
+  return `<button class="chest-card" data-act="chestOpen"><span class="chest-emoji shake">🎁</span><div><b>Überraschungskiste!</b><div class="muted small">Tagesziel geschafft – tippe zum Öffnen</div></div></button>`;
+}
+A.chestOpen = () => {
+  if (chestToday()) return;
+  const r = Math.random(), t = todayStr(), missing = RARE.filter(x => !owns(x.id));
+  let rec;
+  if (r < 0.15 && missing.length) { const it = missing[Math.floor(Math.random() * missing.length)]; rec = { type: 'item', item: it.id, label: `${it.e} ${it.n} (selten!)` }; }
+  else if (r < 0.4) rec = { type: 'xp', xp: 50, label: '⭐ +50 XP' };
+  else { const c = 15 + 5 * Math.floor(Math.random() * 10); rec = { type: 'coins', coins: c, label: `🪙 +${c} Münzen` }; }
+  data.chests = data.chests || [];
+  data.chests.push({ id: 'chest-' + t, date: t, ...rec, upd: Date.now() });
+  save(); sound('chest');
+  celebrate('🎁', 'Kiste geöffnet!', rec.label + (rec.type === 'item' ? ' – im Haustier-Menü anziehen' : ''));
+  route();
+};
+
+/* ========== 8. Rekorde ========== */
+function recordsHTML() {
+  const k0 = weekKey(), weeks = Array.from({ length: 8 }, (_, i) => addDays(k0, -7 * (7 - i)));
+  const sumWeek = k => Array.from({ length: 7 }, (_, i) => data.stats.days[addDays(k, i)] || 0).reduce((a, b) => a + b, 0);
+  const vals = weeks.map(sumWeek), cur = vals[7], prev = vals[6];
+  const allWeeks = {}; for (const [d, n] of Object.entries(data.stats.days)) { const k = weekKey(d); allWeeks[k] = (allWeeks[k] || 0) + n; }
+  const bestOld = Math.max(0, ...Object.entries(allWeeks).filter(([k]) => k !== k0).map(([, n]) => n));
+  const bestDay = Object.entries(data.stats.days).sort((a, b) => b[1] - a[1])[0];
+  const max = Math.max(1, ...vals);
+  const medal = cur > 0 && cur > bestOld;
+  const diff = prev ? Math.round((cur - prev) / prev * 100) : null;
+  return `<h3 class="section-title">🏆 Deine Rekorde</h3><div class="card">
+    ${medal ? '<div class="medal">🥇 <b>Neuer Wochenrekord!</b> So viel hast du noch in keiner Woche gelernt.</div>' : ''}
+    <div class="weeks">${weeks.map((k, i) => `<div class="wk ${i === 7 ? 'cur' : ''}" data-tip="${esc(`Woche ab ${fmtDay(k)}: ${vals[i]} Antworten`)}"><b>${vals[i] || ''}</b><i style="height:${Math.max(3, vals[i] / max * 70)}px"></i><span>${i === 7 ? 'jetzt' : new Date(k + 'T12:00').getDate() + '.' + (new Date(k + 'T12:00').getMonth() + 1) + '.'}</span></div>`).join('')}</div>
+    <div class="list" style="box-shadow:none;margin-top:10px">
+      <div><span>Diese Woche vs. letzte Woche</span><b>${diff === null ? '–' : (diff >= 0 ? '▲ ' : '▼ ') + Math.abs(diff) + ' %'}</b></div>
+      <div><span>Beste Woche</span><b>${Math.max(bestOld, cur)} Antworten</b></div>
+      <div><span>Bester Tag</span><b>${bestDay ? `${bestDay[1]} (${fmtDay(bestDay[0])})` : '–'}</b></div>
+      <div><span>Längster Streak</span><b>🔥 ${data.stats.bestStreak} Tage</b></div>
+      <div><span>Fokusrunden gesamt</span><b>🍅 ${(data.focusLog || []).length}</b></div></div></div>`;
+}
+
+/* ========== 9. Lerntagebuch ========== */
+const MOODS = ['😄', '🙂', '😐', '😕', '😫'];
+const journalToday = () => (data.journal || []).find(j => j.date === todayStr());
+function journalPromptHTML() {
+  const t = todayStr(), n = data.stats.days[t] || 0;
+  if (journalToday() || !(n >= goalToday() || (new Date().getHours() >= 17 && n > 0))) return '';
+  return `<div class="card journal-prompt"><b>📜 Was hast du heute gelernt?</b><p class="muted small" style="margin:4px 0 8px">Ein Satz reicht – später ist das dein Rückblick. (+5 🪙)</p>
+    <div class="pick" id="jmood">${MOODS.map((m, i) => `<label><input type="radio" name="jm" value="${m}" ${i === 1 ? 'checked' : ''}><span>${m}</span></label>`).join('')}</div>
+    <textarea class="input" id="jtext" style="min-height:70px;margin-top:8px" maxlength="300" placeholder="z. B. Heute habe ich den Satz des Pythagoras verstanden!"></textarea>
+    <button class="btn primary small" style="margin-top:8px" data-act="journalSave">Eintragen</button></div>`;
+}
+A.journalSave = () => {
+  const text = $('#jtext')?.value.trim();
+  if (!text) return toast('Schreib einen kurzen Satz.');
+  const mood = document.querySelector('#jmood input:checked')?.value || '🙂', t = todayStr();
+  data.journal = (data.journal || []).filter(j => j.date !== t);
+  data.journal.push({ id: 'j-' + t, date: t, text, mood, upd: Date.now() });
+  save(); toast('📜 Eingetragen · +5 🪙'); route();
+};
+function renderJournal() {
+  setHeader('Lerntagebuch', '#/einstellungen');
+  const list = (data.journal || []).slice().sort((a, b) => b.date.localeCompare(a.date));
+  view.innerHTML = `${journalToday() ? '' : `<div class="card"><b>Heute</b><div class="pick" id="jmood" style="margin-top:8px">${MOODS.map((m, i) => `<label><input type="radio" name="jm" value="${m}" ${i === 1 ? 'checked' : ''}><span>${m}</span></label>`).join('')}</div>
+      <textarea class="input" id="jtext" style="min-height:70px;margin-top:8px" maxlength="300" placeholder="Was hast du heute gelernt?"></textarea><button class="btn primary small" style="margin-top:8px" data-act="journalSave">Eintragen</button></div>`}
+    ${list.length ? `<h3 class="section-title">Rückblick (${list.length})</h3><div class="stack">${list.map(j => `<div class="card journal"><div class="row-between" style="margin:0"><b>${fmtDay(j.date)}</b><span style="font-size:22px">${j.mood || ''}</span></div><p style="margin:6px 0 0">${esc(j.text)}</p></div>`).join('')}</div>`
+      : '<div class="empty"><div class="big">📜</div><p>Noch keine Einträge. Nach dem Lernen einen Satz notieren – das ist später ein schöner Rückblick.</p></div>'}`;
+}
+
+/* ========== 10. Töne & Konfetti ========== */
+const sound = kind => { if (data.settings.sound !== false) play(kind, levelInfo(totalXP()).level); };
+
+/* ========== 11. Erinnerungen beim Öffnen ========== */
+function nudgeHTML() {
+  const t = todayStr(), h = new Date().getHours(), n = data.stats.days[t] || 0, goal = goalToday();
+  const ex = upcomingExams().find(e => { const d = computePlan(e).daysLeft; return d > 0 && d <= 2; });
+  if (ex) { const p = computePlan(ex); return nudge('📝', `${examTitle(ex)} ist ${countdown(p.daysLeft)}!`, p.isEve ? 'Heute ist Generalprobe – du schaffst das!' : 'Heute nochmal konzentriert lernen.', '#/plan'); }
+  if (h >= 18 && n < goal && currentStreak() > 0) return nudge('🔥', `Dein Streak von ${plural(currentStreak(), 'Tag', 'Tagen')} wartet!`, `Noch ${goal - n} Antworten bis zum Tagesziel.`, '#/lernen/alle');
+  if (data.timetable) {
+    const nx = nextSchoolDay(), k = nx.subjects.find(s => cardsOfSubject(s).some(isReview));
+    if (k && nx.date === addDays(t, 1)) return nudge(SUBJECTS[k].icon, `Morgen ist ${SUBJECTS[k].name} – 10 Minuten reichen!`, `${plural(cardsOfSubject(k).filter(isReview).length, 'Karte wartet', 'Karten warten')} auf dich.`, `#/lernen/fach:${k}`);
+  }
+  const lastBy = {};
+  for (const [d, hh] of Object.entries(data.history)) for (const [s, v] of Object.entries(hh.s || {})) if (v.a && (!lastBy[s] || d > lastBy[s])) lastBy[s] = d;
+  const stale = activeKeys().filter(k => (cardsOfSubject(k).length || k === 'mathe') && lastBy[k] && lastBy[k] <= addDays(t, -4)).sort((a, b) => lastBy[a].localeCompare(lastBy[b]))[0];
+  if (stale) { const days = Math.round((new Date(t + 'T12:00') - new Date(lastBy[stale] + 'T12:00')) / 864e5); return nudge(SUBJECTS[stale].icon, `Seit ${days} Tagen kein ${SUBJECTS[stale].name}`, 'Kurz üben, damit nichts verloren geht?', stale === 'mathe' ? '#/fach/mathe' : `#/lernen/fach:${stale}/frei`); }
+  return '';
+}
+const nudge = (icon, title, text, href) => `<a class="nudge" href="${href}"><span class="nudge-ico">${icon}</span><div><b>${esc(title)}</b><div class="muted small">${esc(text)}</div></div><b class="go">→</b></a>`;
 
 /* ---------- Statistik ---------- */
 let statRange = 7; // 7, 30 oder 0 (= gesamt)
@@ -2186,6 +2399,7 @@ function renderAchievements() {
     <h3 class="section-title">Wiederholungen in den nächsten 7 Tagen</h3>
     <div class="card">${forecastHTML()}</div>
 
+    ${recordsHTML()}
     <h3 class="section-title">Diese Woche</h3>${challengesHTML(false)}
     ${testsHTML()}
     ${hardCardsHTML()}
@@ -2339,6 +2553,9 @@ function renderSettings() {
       <div><span>Stapel</span><b>${data.decks.length}</b></div>
       <label class="li check"><span>✏️ Stift-Modus für Mathe<br><span class="muted small">Rechenblatt zum Schreiben + Antwort per Handschrift</span></span><input type="checkbox" id="setPen" ${penMode() ? 'checked' : ''}></label>
       <a class="li" href="#/haustier"><span>🐉 Lern-Haustier</span><span class="muted">›</span></a>
+      <a class="li" href="#/fokus"><span>🍅 Fokus-Timer</span><span class="muted">›</span></a>
+      <a class="li" href="#/tagebuch"><span>📜 Lerntagebuch</span><span class="muted">${(data.journal || []).length} Einträge ›</span></a>
+      <label class="li check"><span>🔊 Belohnungs-Töne</span><input type="checkbox" id="setSound" ${data.settings.sound !== false ? 'checked' : ''}></label>
       <a class="li" href="#/bericht"><span>📤 Wochenbericht</span><span class="muted">›</span></a>
       <a class="li" href="#/abgleich"><span>🔄 Geräte abgleichen</span><span class="muted">iPad ↔ Handy ›</span></a>
       ${canSpeak() ? `<label class="li check"><span>🔊 Vokabeln automatisch vorlesen<br><span class="muted small">Beim Lernen, im Quiz und beim Schreiben</span></span><input type="checkbox" id="setSpeak" ${data.settings.autoSpeak ? 'checked' : ''}></label>` : ''}
@@ -2349,6 +2566,7 @@ function renderSettings() {
     <p class="center muted small">Lernbox · läuft komplett offline auf deinem Gerät</p>`;
   $('#setName').addEventListener('change', e => { s.name = e.target.value.trim(); save(); toast('Gespeichert', 1200); });
   $('#setSpeak')?.addEventListener('change', e => { data.settings.autoSpeak = e.target.checked; save(); if (e.target.checked) speak('Bonjour !', 'fr-FR'); });
+  $('#setSound').addEventListener('change', e => { data.settings.sound = e.target.checked; save(); if (e.target.checked) play('ok', levelInfo(totalXP()).level); });
   $('#setPen').addEventListener('change', e => { data.settings.penMode = e.target.checked; save(); toast(`Stift-Modus ${e.target.checked ? 'an' : 'aus'}`, 1200); });
   $('#impFile').addEventListener('change', async e => {
     const f = e.target.files[0];
@@ -2390,6 +2608,7 @@ document.addEventListener('keydown', e => {
 /* ---------- Start ---------- */
 window.addEventListener('hashchange', route);
 route();
+setInterval(tickFocus, 1000);
 navigator.storage?.persist?.().catch(() => {});
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
   navigator.serviceWorker.register('sw.js').catch(e => console.warn('Service Worker:', e));
