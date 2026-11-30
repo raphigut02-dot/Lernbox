@@ -171,6 +171,7 @@ function route() {
     case 'bericht': return renderReport();
     case 'fokus': return renderFocus();
     case 'tagebuch': return renderJournal();
+    case 'erinnerungen': return renderReminders();
     case 'erfolge': return renderAchievements();
     case 'einstellungen': return renderSettings();
     default: return renderHome();
@@ -196,6 +197,7 @@ function greeting() {
 
 function renderHome() {
   checkChallengeRewards();
+  syncReminders();
   setHeader('Lernbox');
   const t = data.stats.days[todayStr()] || 0, goal = goalToday();
   const lv = levelInfo(totalXP()), streak = currentStreak();
@@ -663,6 +665,7 @@ function renderLearnEnd() {
 }
 
 function renderEnd(icon, title, lines, back) {
+  syncReminders(1500);
   setTimeout(checkChallengeRewards, 400);
   view.innerHTML = `<div class="end"><div class="big">${icon}</div><h2>${title}</h2>${lines.map(l => `<p>${l}</p>`).join('')}
     <div class="xp-gain">+${S.xp} XP</div>
@@ -2329,6 +2332,139 @@ function nudgeHTML() {
 }
 const nudge = (icon, title, text, href) => `<a class="nudge" href="${href}"><span class="nudge-ico">${icon}</span><div><b>${esc(title)}</b><div class="muted small">${esc(text)}</div></div><b class="go">→</b></a>`;
 
+/* ========== Push-Erinnerungen ========== */
+const PUSH_CFG = () => window.LERNBOX_PUSH || {};
+const pushState = () => { try { return JSON.parse(localStorage.getItem('lernbox-push')) || {}; } catch { return {}; } };
+const setPushState = s => localStorage.setItem('lernbox-push', JSON.stringify(s));
+const PUSH_DEFAULT = { time: '16:00', streak: true, exams: true, timetable: true, todos: true, quietFrom: '20:30', quietTo: '13:00' };
+const pushPrefs = () => ({ ...PUSH_DEFAULT, ...(pushState().prefs || {}) });
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const b64ToBytes = s => { const p = '='.repeat((4 - s.length % 4) % 4), b = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, c => c.charCodeAt(0)); };
+async function pushApi(path, body) {
+  const r = await fetch(PUSH_CFG().url + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Dienst nicht erreichbar');
+  return j;
+}
+
+// Zeitpunkt „Tag + HH:MM“ (lokal) → Millisekunden; Ruhezeiten werden beachtet
+const atTime = (day, hhmm) => { const [h, m] = hhmm.split(':').map(Number); const d = new Date(day + 'T00:00'); d.setHours(h, m, 0, 0); return d.getTime(); };
+const minutesOf = hhmm => { const [h, m] = hhmm.split(':').map(Number); return h * 60 + m; };
+function inQuiet(ms, pr) {
+  const d = new Date(ms), m = d.getHours() * 60 + d.getMinutes(), from = minutesOf(pr.quietFrom), to = minutesOf(pr.quietTo);
+  return from > to ? (m >= from || m < to) : (m >= from && m < to);
+}
+
+// Erinnerungsplan für heute und die nächsten Tage – passend zum Lernplan
+function buildReminders() {
+  const pr = pushPrefs(), now = Date.now(), t = todayStr(), list = [];
+  const add = (day, hhmm, title, body, url) => { const at = atTime(day, hhmm); if (at > now + 60000 && !inQuiet(at, pr)) list.push({ at, title, body, url }); };
+  const n = data.stats.days[t] || 0, goal = goalToday(), streak = currentStreak();
+  const p = data.settings.pet, petName = p?.name || 'Dein Haustier';
+  // Tägliche Lern-Erinnerung (heute nur, wenn das Ziel noch fehlt)
+  if (n < goal) add(t, pr.time, '📚 Zeit für die Lernbox!', `Heute noch ${goal - n} Antworten bis zum Tagesziel.${p ? ` ${petName} wartet schon.` : ''}`, '#/');
+  for (let i = 1; i <= 3; i++) add(addDays(t, i), pr.time, '📚 Zeit für die Lernbox!', i === 1 ? 'Ein paar Minuten reichen – dein Tagesziel wartet.' : `${petName} vermisst dich schon 🥺`, '#/');
+  // Streak in Gefahr (abends, nur wenn heute noch nicht geschafft)
+  if (pr.streak && streak > 0 && n < goal) add(t, '19:00', `🔥 Dein ${streak}-Tage-Streak!`, `Noch ${goal - n} Antworten – dann ist er gerettet.`, '#/lernen/alle');
+  // Schularbeiten
+  if (pr.exams) for (const e of upcomingExams()) {
+    const pl = computePlan(e);
+    if (pl.daysLeft === 1) add(t, '16:30', `📝 Morgen: ${examTitle(e)}`, 'Heute ist Generalprobe – du schaffst das!', '#/plan');
+    else if (pl.daysLeft >= 2 && pl.daysLeft <= 4) add(t, '16:30', `📅 ${examTitle(e)} ${countdown(pl.daysLeft)}`, pl.newTodo ? `Heute stehen ${plural(pl.newTodo, 'neue Karte', 'neue Karten')} im Lernplan.` : 'Heute wiederholen – dann sitzt alles.', '#/plan');
+    if (pl.daysLeft >= 2) add(addDays(e.date, -1), '16:30', `📝 Morgen: ${examTitle(e)}`, 'Heute ist Generalprobe – du schaffst das!', '#/plan');
+  }
+  // Stundenplan: am Vorabend
+  if (pr.timetable && data.timetable) {
+    for (let i = 0; i <= 1; i++) {
+      const day = addDays(t, i + 1), wd = new Date(day + 'T12:00').getDay();
+      const subs = [...new Set(timetable()[wd] || [])].filter(k => SUBJECTS[k] && cardsOfSubject(k).length);
+      if (subs.length && wd >= 1 && wd <= 5) add(addDays(day, -1), '17:30', `🗓️ Morgen: ${subs.map(k => SUBJECTS[k].name).join(', ')}`, '10 Minuten wiederholen – dann bist du vorbereitet.', `#/lernen/fach:${subs[0]}/frei`);
+    }
+  }
+  // Hausübungen bis morgen
+  if (pr.todos) {
+    const dueTomorrow = data.todos.filter(x => !x.done && x.due === addDays(t, 1));
+    if (dueTomorrow.length) add(t, '17:00', `📝 Bis morgen: ${dueTomorrow[0].title}`, dueTomorrow.length > 1 ? `und ${dueTomorrow.length - 1} weitere Aufgabe(n)` : 'Schon erledigt? Dann abhaken!', '#/aufgaben');
+  }
+  // höchstens 3 pro Tag, gleiche Uhrzeit nur einmal
+  const byDay = {};
+  return list.sort((a, b) => a.at - b.at).filter(r => {
+    const d = new Date(r.at).toDateString();
+    byDay[d] = byDay[d] || [];
+    if (byDay[d].length >= 3 || byDay[d].some(x => Math.abs(x - r.at) < 30 * 60000)) return false;
+    byDay[d].push(r.at); return true;
+  });
+}
+
+let pushTimer = null;
+function syncReminders(delay = 4000) {
+  const st = pushState();
+  if (!st.id || !PUSH_CFG().url || !navigator.onLine) return;
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(() => pushApi('/plan', { id: st.id, token: st.token, reminders: buildReminders() }).catch(e => console.warn('Erinnerungen:', e.message)), delay);
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') syncReminders(0); });
+
+function renderReminders() {
+  setHeader('Erinnerungen', '#/einstellungen');
+  const st = pushState(), pr = pushPrefs(), cfg = PUSH_CFG();
+  const ios = isIOS(), standalone = isStandalone();
+  let status;
+  if (!cfg.url) status = '<div class="feedback neutral">⚙️ Der Erinnerungsdienst ist noch nicht eingerichtet.</div>';
+  else if (ios && !standalone) status = '<div class="feedback bad">📲 Am iPad/iPhone funktionieren Erinnerungen nur, wenn die Lernbox über <b>„Zum Home-Bildschirm“</b> installiert ist und von dort geöffnet wird.</div>';
+  else if (!pushSupported()) status = '<div class="feedback bad">Dieses Gerät oder dieser Browser unterstützt leider keine Push-Nachrichten (am iPad: iPadOS 16.4 oder neuer nötig).</div>';
+  else if (Notification.permission === 'denied') status = '<div class="feedback bad">Benachrichtigungen wurden abgelehnt. Erlauben kannst du sie in den iPad-Einstellungen → Mitteilungen → Lernbox.</div>';
+  else status = st.id ? '<div class="feedback ok">✅ Erinnerungen sind eingeschaltet.</div>' : '';
+  const ready = cfg.url && pushSupported() && !(ios && !standalone) && Notification.permission !== 'denied';
+  const times = ['14:00', '15:00', '15:30', '16:00', '16:30', '17:00', '17:30', '18:00', '19:00'];
+  const next = st.id ? buildReminders().slice(0, 4) : [];
+  view.innerHTML = `<p class="muted small" style="margin-top:4px">Die Lernbox erinnert dich passend zu deinem Lernplan – z. B. vor Schularbeiten, wenn dein Streak in Gefahr ist oder am Vorabend eines Schultags. Hast du dein Tagesziel schon geschafft, kommt keine unnötige Nachricht.</p>
+    ${status}
+    ${ready && !st.id ? '<button class="btn primary" style="width:100%;margin-top:12px" data-act="pushOn">🔔 Erinnerungen erlauben</button>' : ''}
+    ${st.id ? `<div class="stack" style="margin-top:12px"><button class="btn primary" data-act="pushTest">📨 Testnachricht schicken</button></div>` : ''}
+    <h3 class="section-title">Einstellungen</h3>
+    <div class="list">
+      <label class="li"><span>📚 Tägliche Lern-Erinnerung um</span><select class="input" style="width:auto" id="pTime">${times.map(x => `<option ${x === pr.time ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+      <label class="li check"><span>🔥 Streak in Gefahr (19:00)</span><input type="checkbox" data-p="streak" ${pr.streak ? 'checked' : ''}></label>
+      <label class="li check"><span>📝 Schularbeiten & Generalprobe</span><input type="checkbox" data-p="exams" ${pr.exams ? 'checked' : ''}></label>
+      <label class="li check"><span>🗓️ Stundenplan am Vorabend</span><input type="checkbox" data-p="timetable" ${pr.timetable ? 'checked' : ''}></label>
+      <label class="li check"><span>✅ Hausübungen bis morgen</span><input type="checkbox" data-p="todos" ${pr.todos ? 'checked' : ''}></label>
+      <label class="li"><span>🌙 Ruhe ab</span><select class="input" style="width:auto" id="pQuiet">${['19:30', '20:00', '20:30', '21:00', '21:30'].map(x => `<option ${x === pr.quietFrom ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+    </div>
+    ${next.length ? `<h3 class="section-title">Als Nächstes geplant</h3><div class="list">${next.map(r => `<div><span><b>${esc(r.title)}</b><span class="muted small" style="display:block">${esc(r.body)}</span></span><span class="muted small" style="white-space:nowrap">${fmtDay(dateStrOf(r.at))} ${new Date(r.at).toTimeString().slice(0, 5)}</span></div>`).join('')}</div>` : ''}
+    ${st.id ? '<div class="footer-actions"><button class="btn small danger" data-act="pushOff">Erinnerungen ausschalten</button></div>' : ''}
+    <p class="muted small">Der Erinnerungsdienst (Cloudflare) bekommt nur die Texte und Uhrzeiten der Erinnerungen – keine Karten, Noten oder Namen.</p>`;
+  const savePrefs = patch => { const s = pushState(); s.prefs = { ...pushPrefs(), ...patch }; setPushState(s); syncReminders(500); };
+  $('#pTime').addEventListener('change', e => { savePrefs({ time: e.target.value }); renderReminders(); });
+  $('#pQuiet').addEventListener('change', e => { savePrefs({ quietFrom: e.target.value }); renderReminders(); });
+  view.querySelectorAll('[data-p]').forEach(cb => cb.addEventListener('change', () => { savePrefs({ [cb.dataset.p]: cb.checked }); renderReminders(); }));
+}
+const dateStrOf = ms => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+A.pushOn = async () => {
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { toast('Ohne Erlaubnis kann die Lernbox keine Erinnerungen schicken.'); return renderReminders(); }
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(PUSH_CFG().key) });
+    const r = await pushApi('/register', { sub: sub.toJSON() });
+    setPushState({ ...pushState(), id: r.id, token: r.token });
+    syncReminders(0);
+    toast('🔔 Erinnerungen eingeschaltet!'); renderReminders();
+  } catch (e) { console.error(e); toast('Das hat nicht geklappt: ' + (e.message || e), 5000); }
+};
+A.pushTest = async () => {
+  const st = pushState();
+  try { const r = await pushApi('/test', { id: st.id, token: st.token }); toast(r.ok ? '📨 Testnachricht ist unterwegs!' : `Der Push-Dienst meldet Fehler ${r.status}.`, 4000); }
+  catch (e) { toast('Test fehlgeschlagen: ' + e.message, 5000); }
+};
+A.pushOff = async () => {
+  const st = pushState();
+  if (!confirm('Erinnerungen wirklich ausschalten?')) return;
+  try { await pushApi('/unregister', { id: st.id, token: st.token }); } catch { /* egal */ }
+  try { const reg = await navigator.serviceWorker.ready; const sub = await reg.pushManager.getSubscription(); await sub?.unsubscribe(); } catch { /* egal */ }
+  setPushState({ prefs: st.prefs }); toast('Erinnerungen ausgeschaltet'); renderReminders();
+};
+
 /* ---------- Statistik ---------- */
 let statRange = 7; // 7, 30 oder 0 (= gesamt)
 const WD = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
@@ -2553,6 +2689,7 @@ function renderSettings() {
       <div><span>Stapel</span><b>${data.decks.length}</b></div>
       <label class="li check"><span>✏️ Stift-Modus für Mathe<br><span class="muted small">Rechenblatt zum Schreiben + Antwort per Handschrift</span></span><input type="checkbox" id="setPen" ${penMode() ? 'checked' : ''}></label>
       <a class="li" href="#/haustier"><span>🐉 Lern-Haustier</span><span class="muted">›</span></a>
+      <a class="li" href="#/erinnerungen"><span>🔔 Erinnerungen</span><span class="muted">${pushState().id ? 'an' : 'aus'} ›</span></a>
       <a class="li" href="#/fokus"><span>🍅 Fokus-Timer</span><span class="muted">›</span></a>
       <a class="li" href="#/tagebuch"><span>📜 Lerntagebuch</span><span class="muted">${(data.journal || []).length} Einträge ›</span></a>
       <label class="li check"><span>🔊 Belohnungs-Töne</span><input type="checkbox" id="setSound" ${data.settings.sound !== false ? 'checked' : ''}></label>
