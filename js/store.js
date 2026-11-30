@@ -10,6 +10,7 @@ function defaults() {
     mathLog: {},
     planDone: {},
     mathStats: {},
+    deleted: {},
     cards: [],
     stats: {
       xp: 0, streak: 0, bestStreak: 0, lastGoalDay: null, days: {}, subjects: {},
@@ -22,7 +23,7 @@ function defaults() {
 
 function merge(base, loaded) {
   const out = { ...base, ...loaded };
-  for (const k of ['stats', 'settings', 'badges', 'mathLog', 'planDone', 'mathStats']) out[k] = { ...base[k], ...(loaded[k] || {}) };
+  for (const k of ['stats', 'settings', 'badges', 'mathLog', 'planDone', 'mathStats', 'deleted']) out[k] = { ...base[k], ...(loaded[k] || {}) };
   out.decks = Array.isArray(loaded.decks) ? loaded.decks : [];
   out.cards = Array.isArray(loaded.cards) ? loaded.cards : [];
   out.exams = Array.isArray(loaded.exams) ? loaded.exams : [];

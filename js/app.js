@@ -3,6 +3,9 @@ import { isDue, applyAnswer, newCard, MAX_BOX } from './srs.js';
 import { TOPICS, checkNumber } from './mathgen.js';
 import { createPad } from './pad.js';
 import { EXPLAIN, explainKey } from './erklaerung.js';
+import { speak, langFor, canSpeak } from './speech.js';
+import { wikiTerm, wikiSearch, wikiSummary } from './wiki.js';
+import { hostSync, joinSync, errorText } from './sync.js';
 import { recognizeImage, parseVocab, splitSentences, tokenize, wordCore, suggestClozes } from './ocr.js';
 import { LEHRPLAN, LEHRPLAN_QUELLE } from './lehrplan.js';
 import { CATALOG, DEFAULT_SUBJECTS, LEHRPLAN_EXTRA } from './faecher.js';
@@ -40,6 +43,16 @@ const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.p
 
 // „dran“ = schon gelernte Karte, die wiederholt werden soll; nie gelernte Karten zählen als „neu“
 const isReview = c => c.seen && isDue(c);
+
+// Gelöschtes merken, damit es beim Geräte-Abgleich nicht wieder auftaucht
+const markDeleted = (...ids) => { data.deleted = data.deleted || {}; for (const id of ids) data.deleted[id] = todayStr(); };
+
+// Vorlesen: Sprache des Stapels (nur Vokabel-Stapel mit Stimme)
+const speakLang = d => (d?.type === 'vokabel' ? langFor(SUBJECTS[d.subject]) : null);
+const speakBtn = (text, lang) => (lang && canSpeak()
+  ? `<button type="button" class="speak" data-act="speak" data-lang="${lang}" data-t="${esc(text)}" aria-label="Vorlesen">🔊</button>` : '');
+// „Mehr erfahren“ nur bei Wissenskarten (nicht bei Vokabeln)
+const wikiBtn = (c, d) => (d?.type !== 'vokabel' ? `<button type="button" class="wiki-btn" data-act="wiki" data-id="${c.id}">📚 Mehr erfahren</button>` : '');
 
 let S = null; // aktuelle Lern-Sitzung
 
@@ -116,6 +129,8 @@ function route() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
   const [p0, p1, p2] = parts;
   S?.pad?.destroy();
+  S?.peer?.destroy();
+  if (canSpeak()) speechSynthesis.cancel();
   S = null;
   setFocus(false);
   const tab = !p0 ? 'start' : (p0 === 'fach' && p1 === 'mathe') || p0 === 'mathe' ? 'mathe' : p0;
@@ -131,6 +146,7 @@ function route() {
     case 'plan': return p1 === 'neu' ? renderExamForm() : p1 === 'bearbeiten' ? renderExamForm(p2) : renderPlan();
     case 'import': return startImport(p1);
     case 'faecher': return renderSubjectManager();
+    case 'abgleich': return renderSync();
     case 'erfolge': return renderAchievements();
     case 'einstellungen': return renderSettings();
     default: return renderHome();
@@ -140,6 +156,7 @@ const go = h => { if (location.hash === h) route(); else location.hash = h; };
 
 // Klicks: alle Elemente mit data-act="…"
 const A = {};
+A.speak = el => speak(el.dataset.t, el.dataset.lang);
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
   if (!el || !A[el.dataset.act]) return;
@@ -286,8 +303,9 @@ function renderDeck(id) {
   setHeader(d.name, '#/fach/' + d.subject, s.color);
   const cards = cardsOfDeck(id), due = cards.filter(isReview).length, fresh = cards.filter(c => !c.seen).length, sure = cards.filter(c => c.box >= 4).length;
   const [l1] = labels(d);
+  const dl = speakLang(d);
   const list = cards.map(c => `<div class="card-item" data-act="editCard" data-id="${c.id}">
-      <div class="txt"><div>${esc(c.front)}</div><div>${esc(c.back)}</div></div>
+      <div class="txt"><div>${esc(c.front)}</div><div>${esc(c.back)}</div></div>${speakBtn(c.front, dl)}
       <div class="dots" title="Lernfortschritt">${Array.from({ length: MAX_BOX }, (_, i) => `<i class="${i < c.box ? 'on' : ''}"></i>`).join('')}</div></div>`).join('');
   view.innerHTML = `
     <div class="stats-row"><div class="stat"><b>${cards.length}</b><span>Karten</span></div><div class="stat"><b>${due}</b><span>heute dran</span></div><div class="stat"><b>${sure}</b><span>sitzen sicher</span></div></div>
@@ -306,15 +324,16 @@ function renderDeck(id) {
     <div class="footer-actions"><button class="btn small" data-act="renameDeck">Umbenennen</button><button class="btn small danger" data-act="deleteDeck">Stapel löschen</button></div>`;
   S = { kind: 'deck', deckId: id };
 }
-A.setDir = el => { const d = deckById(S.deckId); d.dir = el.dataset.v; save(); renderDeck(d.id); };
+A.setDir = el => { const d = deckById(S.deckId); d.dir = el.dataset.v; d.upd = Date.now(); save(); renderDeck(d.id); };
 A.renameDeck = () => {
   const d = deckById(S.deckId);
   const n = prompt('Neuer Name für den Stapel:', d.name);
-  if (n && n.trim()) { d.name = n.trim().slice(0, 60); save(); renderDeck(d.id); }
+  if (n && n.trim()) { d.name = n.trim().slice(0, 60); d.upd = Date.now(); save(); renderDeck(d.id); }
 };
 A.deleteDeck = () => {
   const d = deckById(S.deckId), n = cardsOfDeck(d.id).length;
   if (!confirm(`Stapel „${d.name}“ mit ${plural(n, 'Karte', 'Karten')} wirklich löschen? Das kann man nicht rückgängig machen.`)) return;
+  markDeleted(d.id, ...cardsOfDeck(d.id).map(c => c.id));
   data.cards = data.cards.filter(c => c.deckId !== d.id);
   data.decks = data.decks.filter(x => x.id !== d.id);
   save(); toast('Stapel gelöscht'); go('#/fach/' + d.subject);
@@ -326,6 +345,7 @@ function cardEditor(deckId, card) {
     <form id="f"><div class="field"><label>${esc(l1)}</label><textarea class="input" name="front" rows="2" required style="min-height:70px">${esc(card?.front)}</textarea></div>
     <div class="field"><label>${esc(l2)}</label><textarea class="input" name="back" rows="2" required style="min-height:70px">${esc(card?.back)}</textarea></div>
     ${d.type === 'vokabel' ? '<p class="muted small">Tipp: Mehrere richtige Antworten mit Komma trennen, z. B. „schön, hübsch“.</p>' : ''}
+    ${card ? `<div class="row" style="justify-content:flex-start;margin-bottom:10px">${speakBtn(card.front, speakLang(d))}${wikiBtn(card, d)}</div>` : ''}
     <div class="row">${card ? '<button type="button" class="btn danger" data-act="deleteCard">Löschen</button><span style="flex:1"></span>' : ''}
       <button type="button" class="btn ghost" data-close>${card ? 'Abbrechen' : 'Fertig'}</button>
       <button class="btn primary">${card ? 'Speichern' : 'Speichern & nächste'}</button></div></form>`,
@@ -336,7 +356,7 @@ function cardEditor(deckId, card) {
       e.preventDefault();
       const front = f.front.value.trim(), back = f.back.value.trim();
       if (!front || !back) return;
-      if (card) { card.front = front; card.back = back; save(); close(); }
+      if (card) { card.front = front; card.back = back; card.upd = Date.now(); save(); close(); }
       else {
         data.cards.push(newCard(deckId, front, back, uid())); save();
         f.reset(); f.front.focus(); toast('Karte gespeichert', 1200);
@@ -353,6 +373,7 @@ A.editCard = el => cardEditor(S.deckId, cardById(el.dataset.id));
 A.deleteCard = el => {
   const m = el.closest('.modal'), c = cardById(m.dataset.cardId);
   if (!c || !confirm('Diese Karte löschen?')) return;
+  markDeleted(c.id);
   data.cards = data.cards.filter(x => x.id !== c.id); save();
   m.parentElement.remove(); renderDeck(c.deckId);
 };
@@ -410,12 +431,15 @@ function renderLearnCard() {
   if (!c) { S.queue.shift(); return S.queue.length ? renderLearnCard() : renderLearnEnd(); }
   const d = deckById(c.deckId), [l1, l2] = labels(d);
   const [q, a, lq, la] = it.rev ? [c.back, c.front, l2, l1] : [c.front, c.back, l1, l2];
+  const lang = speakLang(d);
   S.flipped = false;
+  S.say = lang ? { text: c.front, lang, onBack: it.rev } : null;
+  if (S.say && !S.say.onBack && data.settings.autoSpeak) setTimeout(() => speak(S.say.text, S.say.lang), 250);
   view.innerHTML = `${progressBar(S.done / (S.done + S.queue.length))}
     <div class="session-meta">${SUBJECTS[d.subject].icon} ${esc(d.name)} ${it.retry ? '<span class="tag">Nochmal</span>' : ''}${S.free ? '<span class="tag">Freies Üben</span>' : ''}</div>
     <div class="flash" id="flash" data-act="flip"><div class="flash-inner">
-      <div class="face front"><div class="lbl">${esc(lq)}</div><div class="txt">${fmt(q)}</div><div class="hint">Tippen zum Umdrehen</div></div>
-      <div class="face back"><div class="lbl">${esc(la)}</div><div class="txt">${fmt(a)}</div></div>
+      <div class="face front"><div class="lbl">${esc(lq)}</div><div class="txt">${fmt(q)}</div>${!it.rev ? speakBtn(c.front, lang) : ''}<div class="hint">Tippen zum Umdrehen</div></div>
+      <div class="face back"><div class="lbl">${esc(la)}</div><div class="txt">${fmt(a)}</div>${it.rev ? speakBtn(c.front, lang) : ''}${wikiBtn(c, d)}</div>
     </div></div>
     <div class="answer-row" id="ans" style="visibility:hidden">
       <button class="btn bad" data-act="learnAns" data-ok="0">✗ Nochmal</button>
@@ -427,6 +451,7 @@ A.flip = () => {
   S.flipped = !S.flipped;
   $('#flash').classList.toggle('flipped', S.flipped);
   if (S.flipped) $('#ans').style.visibility = 'visible';
+  if (S.flipped && S.say?.onBack && data.settings.autoSpeak) speak(S.say.text, S.say.lang);
 };
 A.learnAns = el => learnAnswer(el.dataset.ok === '1');
 function learnAnswer(ok) {
@@ -475,9 +500,9 @@ function startQuiz(id) {
     const rev = directionFor(d);
     const a = rev ? c.front : c.back;
     const others = [...new Set(shuffle(pool.filter(o => o.id !== c.id)).map(o => rev ? o.front : o.back))].filter(x => x !== a).slice(0, 3);
-    return { cid: c.id, q: rev ? c.back : c.front, a, opts: shuffle([a, ...others]) };
+    return { cid: c.id, rev, q: rev ? c.back : c.front, a, opts: shuffle([a, ...others]) };
   });
-  S = { kind: 'quiz', deckId: id, subject: d.subject, qs, i: 0, right: 0, xp: 0, answered: false, back };
+  S = { kind: 'quiz', deckId: id, subject: d.subject, qs, i: 0, right: 0, xp: 0, answered: false, back, lang: speakLang(d) };
   renderQuiz();
 }
 function renderQuiz() {
@@ -485,7 +510,7 @@ function renderQuiz() {
   S.answered = false;
   view.innerHTML = `${progressBar(S.i / S.qs.length)}
     <div class="session-meta">Frage ${S.i + 1} von ${S.qs.length}</div>
-    <div class="card quiz-q">${fmt(q.q)}</div>
+    <div class="card quiz-q">${fmt(q.q)}${!q.rev ? speakBtn(q.q, S.lang) : ''}</div>
     <div class="options">${q.opts.map((o, k) => `<button class="btn option" data-act="quizPick" data-k="${k}">${fmt(o)}</button>`).join('')}</div>
     <div id="next" style="margin-top:14px"></div>`;
 }
@@ -501,7 +526,10 @@ A.quizPick = el => {
   else { const c = cardById(q.cid); if (c) { c.box = 0; c.due = todayStr(); } } // Fehler kommen in die Lernkarten
   const ev = recordAnswer(ok, S.subject);
   S.xp += ev.xp; handleEvents(ev);
-  $('#next').innerHTML = `<button class="btn primary" style="width:100%" data-act="quizNext">${S.i + 1 < S.qs.length ? 'Weiter →' : 'Ergebnis'}</button>`;
+  const qc = cardById(q.cid), qd = deckById(S.deckId);
+  $('#next').innerHTML = `${(q.rev && S.lang) || qd.type !== 'vokabel' ? `<div class="row" style="justify-content:center;margin-bottom:10px">${q.rev ? speakBtn(q.a, S.lang) : ''}${qc ? wikiBtn(qc, qd) : ''}</div>` : ''}
+    <button class="btn primary" style="width:100%" data-act="quizNext">${S.i + 1 < S.qs.length ? 'Weiter →' : 'Ergebnis'}</button>`;
+  if (q.rev && S.lang && data.settings.autoSpeak) speak(q.a, S.lang);
 };
 A.quizNext = () => {
   S.i++;
@@ -543,7 +571,7 @@ function renderWrite() {
   S.checked = false;
   view.innerHTML = `${progressBar(S.i / S.list.length)}
     <div class="session-meta">Wort ${S.i + 1} von ${S.list.length}</div>
-    <div class="card quiz-q"><div class="lbl muted small" style="font-weight:600;margin-bottom:8px">${esc(it.rev ? l2 : l1)}</div>${fmt(it.rev ? c.back : c.front)}</div>
+    <div class="card quiz-q"><div class="lbl muted small" style="font-weight:600;margin-bottom:8px">${esc(it.rev ? l2 : l1)}</div>${fmt(it.rev ? c.back : c.front)}${!it.rev ? speakBtn(c.front, speakLang(d)) : ''}</div>
     <form id="wf" style="margin-top:14px"><input class="input" id="wi" placeholder="${esc(it.rev ? l1 : l2)} eintippen …" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
     <div id="wfb"></div>
     <div class="answer-row" id="wbtn"><button type="button" class="btn" data-act="writeSkip">Weiß nicht</button><button class="btn primary">Prüfen</button></div></form>`;
@@ -559,6 +587,8 @@ function writeCheck(skip) {
   $('#wfb').innerHTML = r === 'ok' ? `<div class="feedback ok">✓ Richtig!</div>`
     : r === 'accent' ? `<div class="feedback ok">✓ Fast perfekt – achte auf die Akzente: <b>${esc(answer)}</b></div>`
     : `<div class="feedback bad">✗ Richtig wäre: <b>${esc(answer)}</b>${skip ? '' : '<br><button type="button" class="btn small" style="margin-top:8px" data-act="writeOverride">Ich hatte doch recht (Tippfehler)</button>'}</div>`;
+  const wl = speakLang(deckById(S.deckId));
+  if (it.rev && wl) { $('#wfb').insertAdjacentHTML('beforeend', `<div class="row" style="justify-content:center;margin-top:8px">${speakBtn(answer, wl)}</div>`); if (data.settings.autoSpeak) speak(answer, wl); }
   $('#wbtn').innerHTML = `<span></span><button class="btn primary">Weiter →</button>`;
   writeRecord();
 }
@@ -935,6 +965,7 @@ function pastHTML(past) {
 A.deleteExam = el => {
   const e = examById(el.dataset.id);
   if (!e || !confirm(`${examTitle(e)} am ${fmtDay(e.date)} aus dem Plan löschen? Die Karten bleiben erhalten.`)) return;
+  markDeleted(e.id);
   data.exams = data.exams.filter(x => x.id !== e.id); save(); renderPlan();
 };
 
@@ -994,7 +1025,7 @@ function renderExamForm(id) {
       ev.preventDefault(); read();
       if (!e.date || e.date <= todayStr()) return toast('Bitte ein Datum in der Zukunft wählen.');
       if (!e.deckIds.length && !e.topics.length) return toast('Wähle mindestens ein Thema aus.');
-      if (existing) Object.assign(existing, e);
+      if (existing) Object.assign(existing, e, { upd: Date.now() });
       else data.exams.push({ ...e, id: uid(), created: Date.now(), createdDay: todayStr() });
       for (const c of data.cards) if (e.deckIds.includes(c.deckId)) capDueForExams(c);
       save(); toast(existing ? 'Gespeichert' : '📅 Lernplan erstellt'); go('#/plan');
@@ -1013,6 +1044,94 @@ function homePlanHTML() {
     <div class="muted small">${open.length ? `ca. ${Math.max(5, minutes)} Min. · ` : ''}${esc(examTitle(next))} ${countdown(p.daysLeft)}</div></div><b class="go">→</b></a>`;
 }
 
+
+/* ---------- Mehr erfahren (Wikipedia) ---------- */
+A.wiki = el => {
+  const c = cardById(el.dataset.id);
+  if (c) openWiki(wikiTerm(c.front, c.back));
+};
+function openWiki(term) {
+  modal(`<h2>📚 Mehr erfahren</h2>
+    <form id="wq" class="row" style="margin-bottom:12px"><input class="input" name="q" value="${esc(term)}" style="font-size:16px;flex:1;padding:10px 12px" autocomplete="off"><button class="btn primary">Suchen</button></form>
+    <div id="wres"></div>
+    <p class="muted small" style="margin-bottom:0">Quelle: Wikipedia (Lizenz CC BY-SA). Der Suchbegriff wird an Wikipedia gesendet.</p>
+    <div class="row" style="margin-top:10px"><button class="btn" data-close>Schließen</button></div>`,
+  m => {
+    const box = $('#wres', m);
+    const show = async (title, others) => {
+      box.innerHTML = '<div class="spinner" style="margin:20px auto"></div>';
+      try {
+        const w = await wikiSummary(title);
+        box.innerHTML = `<div class="wiki-card">${w.thumb ? `<img src="${esc(w.thumb)}" alt="">` : ''}<h3>${esc(w.title)}</h3>
+          <p>${esc(w.extract) || 'Keine Kurzfassung vorhanden.'}</p><a href="${esc(w.url)}" target="_blank" rel="noopener">Ganzen Artikel lesen ↗</a></div>
+          ${others.length ? `<div class="chips-row" style="margin-top:10px"><span class="muted small">Andere Treffer:</span>${others.map(t => `<button type="button" class="tchip" data-wt="${esc(t)}">${esc(t)}</button>`).join('')}</div>` : ''}`;
+      } catch (e) { box.innerHTML = `<div class="feedback bad">${esc(e.message)}</div>`; }
+    };
+    let titles = [];
+    const run = async q => {
+      box.innerHTML = '<div class="spinner" style="margin:20px auto"></div>';
+      try {
+        titles = await wikiSearch(q);
+        if (!titles.length) { box.innerHTML = '<div class="feedback neutral">Nichts gefunden – probier einen anderen Suchbegriff.</div>'; return; }
+        show(titles[0], titles.slice(1, 5));
+      } catch (e) { box.innerHTML = '<div class="feedback bad">Wikipedia ist gerade nicht erreichbar. Bist du online?</div>'; }
+    };
+    $('#wq', m).addEventListener('submit', e => { e.preventDefault(); run(e.target.q.value.trim()); });
+    m.addEventListener('click', e => {
+      const b = e.target.closest('[data-wt]');
+      if (b) { e.preventDefault(); const t = b.dataset.wt; show(t, titles.filter(x => x !== t).slice(0, 4)); }
+    });
+    run(term);
+  });
+}
+
+/* ---------- Geräte abgleichen ---------- */
+function renderSync() {
+  setHeader('Geräte abgleichen', '#/einstellungen');
+  S = { kind: 'sync', peer: null };
+  view.innerHTML = `<div class="card">
+      <p style="margin-top:0">Bring Karten, Lernstand, Schularbeiten und Erfolge von <b>zwei Geräten</b> (z. B. iPad und Handy) auf denselben Stand. Nichts wird überschrieben – beide Stände werden zusammengeführt.</p>
+      <p class="muted small" style="margin-bottom:0">So geht's: Auf beiden Geräten die Lernbox öffnen → hier am einen Gerät „Code anzeigen“, am anderen „Code eingeben“. Beide brauchen Internet. Die Daten gehen verschlüsselt direkt von Gerät zu Gerät.</p></div>
+    <div class="source-grid" style="margin-top:14px">
+      <button class="source" data-act="syncHost"><span>📱</span>Code anzeigen<small>an diesem Gerät</small></button>
+      <button class="source" data-act="syncJoin"><span>⌨️</span>Code eingeben<small>vom anderen Gerät</small></button></div>
+    <div id="syncBox" style="margin-top:16px"></div>`;
+}
+const syncDone = r => {
+  refreshSubjects();
+  $('#syncBox').innerHTML = `<div class="end" style="padding:10px"><div class="big">✅</div><h2>Abgeglichen!</h2>
+    <p>${r.cards > 0 ? `+${plural(r.cards, 'Karte', 'Karten')} dazugekommen` : 'Keine neuen Karten'}${r.decks > 0 ? ` · +${plural(r.decks, 'Stapel', 'Stapel')}` : ''}${r.exams > 0 ? ` · +${plural(r.exams, 'Schularbeit', 'Schularbeiten')}` : ''}</p>
+    <p>Lernstand und Erfolge sind jetzt auf beiden Geräten gleich (${r.total} Karten).</p>
+    <div class="stack" style="margin-top:14px"><a class="btn primary" href="#/">Fertig</a></div></div>`;
+};
+const syncErr = e => { const b = $('#syncBox'); if (b) b.innerHTML = `<div class="feedback bad">${esc(errorText(e))}</div>`; };
+A.syncHost = async () => {
+  S.peer?.destroy();
+  $('#syncBox').innerHTML = '<div class="ocr-progress"><div class="spinner"></div><b>Code wird erstellt …</b></div>';
+  const cb = {
+    code: c => { $('#syncBox').innerHTML = `<div class="card center"><p class="muted" style="margin-top:0">Gib diesen Code am anderen Gerät ein:</p>
+      <div class="sync-code">${c.slice(0, 3)} ${c.slice(3)}</div><div class="spinner" style="margin:16px auto 6px"></div><p class="muted small">Warte auf das andere Gerät … (Seite offen lassen)</p></div>`; },
+    connected: () => { $('#syncBox').innerHTML = '<div class="ocr-progress"><div class="spinner"></div><b>Verbunden – Daten werden abgeglichen …</b></div>'; },
+    retry: () => A.syncHost(),
+    done: syncDone, error: syncErr,
+  };
+  try { S.peer = await hostSync(cb); } catch (e) { syncErr(e); }
+};
+A.syncJoin = () => {
+  S.peer?.destroy();
+  $('#syncBox').innerHTML = `<form id="sj" class="card"><label class="muted small" style="font-weight:600">Code vom anderen Gerät</label>
+    <input class="input sync-input" name="code" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" placeholder="123 456" autocomplete="off" style="margin:8px 0 12px">
+    <button class="btn primary" style="width:100%">Verbinden</button></form>`;
+  $('#sj').addEventListener('submit', async e => {
+    e.preventDefault();
+    const code = e.target.code.value.replace(/\D/g, '');
+    if (code.length !== 6) return toast('Der Code hat 6 Ziffern.');
+    $('#syncBox').innerHTML = '<div class="ocr-progress"><div class="spinner"></div><b>Verbinde …</b></div>';
+    try { S.peer = await joinSync(code, { connected: () => { const b = $('#syncBox b'); if (b) b.textContent = 'Verbunden – Daten werden abgeglichen …'; }, done: syncDone, error: syncErr }); }
+    catch (err) { syncErr(err); }
+  });
+  $('#sj input').focus();
+};
 
 /* ---------- Fächer verwalten ---------- */
 function renderSubjectManager() {
@@ -1063,6 +1182,7 @@ A.subjDelete = el => {
   const k = el.dataset.key;
   if (!confirm('Fach mit allen Stapeln, Karten und Schularbeiten wirklich löschen? Das kann man nicht rückgängig machen.')) return;
   const deckIds = new Set(data.decks.filter(d => d.subject === k).map(d => d.id));
+  markDeleted(k, ...deckIds, ...data.cards.filter(c => deckIds.has(c.deckId)).map(c => c.id), ...data.exams.filter(e => e.subject === k).map(e => e.id));
   data.cards = data.cards.filter(c => !deckIds.has(c.deckId));
   data.decks = data.decks.filter(d => d.subject !== k);
   data.exams = data.exams.filter(e => e.subject !== k);
@@ -1155,12 +1275,15 @@ function renderSettings() {
       <div><span>Karten insgesamt</span><b>${data.cards.length}</b></div>
       <div><span>Stapel</span><b>${data.decks.length}</b></div>
       <label class="li check"><span>✏️ Stift-Modus für Mathe<br><span class="muted small">Rechenblatt zum Schreiben + Antwort per Handschrift</span></span><input type="checkbox" id="setPen" ${penMode() ? 'checked' : ''}></label>
+      <a class="li" href="#/abgleich"><span>🔄 Geräte abgleichen</span><span class="muted">iPad ↔ Handy ›</span></a>
+      ${canSpeak() ? `<label class="li check"><span>🔊 Vokabeln automatisch vorlesen<br><span class="muted small">Beim Lernen, im Quiz und beim Schreiben</span></span><input type="checkbox" id="setSpeak" ${data.settings.autoSpeak ? 'checked' : ''}></label>` : ''}
       <a class="li" href="#/faecher"><span>📚 Fächer verwalten</span><span class="muted">${activeKeys().length} aktiv ›</span></a>
       <button class="li" data-act="installHelp"><span>📲 App auf dem Home-Bildschirm</span><span class="muted">›</span></button>
     </div>
     <div class="footer-actions"><button class="btn small danger" data-act="resetAll">Alle Daten löschen</button></div>
     <p class="center muted small">Lernbox · läuft komplett offline auf deinem Gerät</p>`;
   $('#setName').addEventListener('change', e => { s.name = e.target.value.trim(); save(); toast('Gespeichert', 1200); });
+  $('#setSpeak')?.addEventListener('change', e => { data.settings.autoSpeak = e.target.checked; save(); if (e.target.checked) speak('Bonjour !', 'fr-FR'); });
   $('#setPen').addEventListener('change', e => { data.settings.penMode = e.target.checked; save(); toast(`Stift-Modus ${e.target.checked ? 'an' : 'aus'}`, 1200); });
   $('#setGoal').addEventListener('change', e => { s.goal = +e.target.value; save(); toast('Tagesziel geändert', 1200); });
   $('#impFile').addEventListener('change', async e => {

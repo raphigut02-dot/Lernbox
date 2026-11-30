@@ -387,3 +387,18 @@ input[type=date].input { min-height: 52px; }
 .mbar .solo { background: #16a34a; }
 .mbar .help { background: #f59e0b; }
 .mbar .wrong { background: #e5484d; }
+
+/* Vorlesen, Wikipedia, Abgleich */
+.speak { border: 0; background: var(--card-2); border-radius: 99px; width: 40px; height: 40px; font-size: 19px; cursor: pointer; flex: none; margin: 10px 4px 0; }
+.card-item .speak { margin: 0; width: 34px; height: 34px; font-size: 16px; }
+.wiki-btn { border: 0; font: inherit; font-size: 14px; font-weight: 600; padding: 7px 14px; border-radius: 99px; cursor: pointer; margin: 12px 4px 0;
+  background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.wiki-card { background: var(--card); border-radius: 16px; padding: 14px; box-shadow: var(--shadow); }
+.wiki-card img { float: right; max-width: 110px; max-height: 130px; border-radius: 10px; margin: 0 0 8px 12px; object-fit: cover; }
+.wiki-card h3 { margin: 0 0 6px; }
+.wiki-card p { margin: 0 0 10px; font-size: 15px; line-height: 1.5; }
+.wiki-card a { color: var(--accent); font-weight: 600; }
+.wiki-card::after { content: ''; display: block; clear: both; }
+.chips-row .tchip { border: 0; font: inherit; cursor: pointer; color: var(--text); }
+.sync-code { font-size: 48px; font-weight: 800; letter-spacing: .12em; font-variant-numeric: tabular-nums; }
+.sync-input { font-size: 32px; text-align: center; letter-spacing: .2em; font-weight: 700; }
