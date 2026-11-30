@@ -142,6 +142,17 @@ export function mergeData(a, b) {
     customs.set(s.key, customs.has(s.key) ? better(customs.get(s.key), s, o => [o.upd || 0]) : s);
 
   // Statistik (Zähler: jeweils der höhere Wert; Tage: pro Tag der höhere Wert)
+  // Hausübungen/Termine, Noten, Probe-Schularbeiten: nach ID vereinigen, zuletzt Bearbeitetes gewinnt
+  const unionById = (x = [], y = []) => {
+    const m = new Map();
+    for (const o of [...x, ...y].filter(o => o && !deleted[o.id]).sort(byId)) m.set(o.id, m.has(o.id) ? better(m.get(o.id), o, v => [v.upd || 0]) : o);
+    return [...m.values()];
+  };
+  const todos = unionById(a.todos, b.todos), grades = unionById(a.grades, b.grades), tests = unionById(a.tests, b.tests);
+  const timetable = a.timetable && b.timetable ? better(a.timetable, b.timetable, v => [v.upd || 0]) : (a.timetable || b.timetable || null);
+  const challengesDone = {};
+  for (const src of [a.challengesDone || {}, b.challengesDone || {}]) for (const [k, v] of Object.entries(src)) challengesDone[k] = [...new Set([...(challengesDone[k] || []), ...v])].sort();
+
   // Statistik: jedes Gerät führt seinen eigenen Anteil (perDev). Anteile werden pro Gerät zusammengeführt
   // (höherer Wert, denn ein Gerät zählt nur hoch) und dann über alle Geräte ADDIERT.
   const sa = a.stats || {}, sb = b.stats || {}, stats = { ...sb, ...sa };
@@ -181,7 +192,7 @@ export function mergeData(a, b) {
   return {
     ...b, ...a,
     decks: [...decks.values()], cards: [...cards.values()], exams: [...exams.values()], customSubjects: [...customs.values()],
-    stats, badges, mathLog, mathStats, settings, history,
+    stats, badges, mathLog, mathStats, settings, history, todos, grades, tests, timetable, challengesDone: sortObj(challengesDone),
     planDone: { ...(b.planDone || {}), ...(a.planDone || {}) },
     deleted,
   };

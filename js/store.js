@@ -12,6 +12,11 @@ function defaults() {
     mathStats: {},
     deleted: {},
     history: {},
+    todos: [],
+    grades: [],
+    tests: [],
+    timetable: null,
+    challengesDone: {},
     cards: [],
     stats: {
       xp: 0, streak: 0, bestStreak: 0, lastGoalDay: null, days: {}, subjects: {},
@@ -24,11 +29,12 @@ function defaults() {
 
 function merge(base, loaded) {
   const out = { ...base, ...loaded };
-  for (const k of ['stats', 'settings', 'badges', 'mathLog', 'planDone', 'mathStats', 'deleted', 'history']) out[k] = { ...base[k], ...(loaded[k] || {}) };
+  for (const k of ['stats', 'settings', 'badges', 'mathLog', 'planDone', 'mathStats', 'deleted', 'history', 'challengesDone']) out[k] = { ...base[k], ...(loaded[k] || {}) };
   out.decks = Array.isArray(loaded.decks) ? loaded.decks : [];
   out.cards = Array.isArray(loaded.cards) ? loaded.cards : [];
   out.exams = Array.isArray(loaded.exams) ? loaded.exams : [];
   out.customSubjects = Array.isArray(loaded.customSubjects) ? loaded.customSubjects : [];
+  for (const k of ['todos', 'grades', 'tests']) out[k] = Array.isArray(loaded[k]) ? loaded[k] : [];
   return out;
 }
 
@@ -70,6 +76,10 @@ export function currentStreak() {
   return (s.lastGoalDay === t || s.lastGoalDay === addDays(t, -1)) ? s.streak : 0;
 }
 
+// Bonus-XP aus geschafften Wochen-Challenges (je 100 XP) – wird zu den Lern-XP addiert
+export const bonusXP = () => Object.values(data.challengesDone || {}).reduce((n, list) => n + list.length * 100, 0);
+export const totalXP = () => (data.stats.xp || 0) + bonusXP();
+
 export const BADGES = [
   { id: 'start', icon: '🌱', name: 'Erster Schritt', desc: 'Die erste Frage beantwortet', test: s => s.totalAnswers >= 1 },
   { id: 'streak3', icon: '🔥', name: 'Am Ball', desc: '3 Tage Tagesziel in Folge', test: s => s.bestStreak >= 3 },
@@ -83,8 +93,8 @@ export const BADGES = [
   { id: 'foto', icon: '📸', name: 'Schnappschuss', desc: 'Karten aus einem Foto erstellt', test: s => s.photoImports >= 1 },
   { id: 'meister', icon: '🧠', name: 'Gedächtnis-Profi', desc: '50 Karten ganz sicher gelernt', test: (s, d) => d.cards.filter(c => c.box >= 5).length >= 50 },
   { id: 'alle', icon: '🌈', name: 'Allrounder', desc: 'In 5 verschiedenen Fächern gelernt', test: s => Object.values(s.subjects).filter(n => n > 0).length >= 5 },
-  { id: 'lvl5', icon: '⭐', name: 'Level 5', desc: 'Level 5 erreicht', test: s => levelInfo(s.xp).level >= 5 },
-  { id: 'lvl10', icon: '🌟', name: 'Level 10', desc: 'Level 10 erreicht', test: s => levelInfo(s.xp).level >= 10 },
+  { id: 'lvl5', icon: '⭐', name: 'Level 5', desc: 'Level 5 erreicht', test: () => levelInfo(totalXP()).level >= 5 },
+  { id: 'lvl10', icon: '🌟', name: 'Level 10', desc: 'Level 10 erreicht', test: () => levelInfo(totalXP()).level >= 10 },
 ];
 
 export function checkBadges() {
@@ -99,7 +109,7 @@ export function checkBadges() {
 let lastAnswerAt = 0;
 export function recordAnswer(ok, subject, kind = 'card', { helped = false, topic = null } = {}) {
   const st = data.stats, t = todayStr();
-  const before = levelInfo(st.xp).level;
+  const before = levelInfo(totalXP()).level;
   // Mathe: selbstständig 15 XP, mit Erklärung 10 XP
   const xp = ok ? (kind === 'math' ? (helped ? 10 : 15) : 10) : 2;
   if (kind === 'math') {
@@ -122,6 +132,11 @@ export function recordAnswer(ok, subject, kind = 'card', { helped = false, topic
   h.a++; if (ok) h.c++; h.t += secs;
   const hs = h.s[subject || 'sonstiges'] = h.s[subject || 'sonstiges'] || { a: 0, c: 0, t: 0 };
   hs.a++; if (ok) hs.c++; hs.t += secs;
+  // Zähler für Wochen-Challenges
+  if (ok) {
+    const key = kind === 'math' ? (helped ? null : 'ms') : ({ hear: 'hear', conj: 'conj', time: 'time' })[kind];
+    if (key) h[key] = (h[key] || 0) + 1;
+  }
   if (subject) st.subjects[subject] = (st.subjects[subject] || 0) + 1;
   let goalReached = false;
   if (st.days[t] >= data.settings.goal && st.lastGoalDay !== t) {
@@ -130,7 +145,7 @@ export function recordAnswer(ok, subject, kind = 'card', { helped = false, topic
     st.lastGoalDay = t;
     goalReached = true;
   }
-  const after = levelInfo(st.xp).level;
+  const after = levelInfo(totalXP()).level;
   const badges = checkBadges();
   save();
   return { xp, goalReached, levelUp: after > before ? after : 0, badges };

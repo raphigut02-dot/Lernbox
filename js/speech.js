@@ -20,14 +20,14 @@ function pickVoice(lang) {
 // Klammern, Geschlechtsangaben und Platzhalter nicht mitlesen
 const clean = t => String(t).replace(/\((m|f|n|m\/f|pl)\.?\)/gi, '').replace(/\.\.\.|…/g, '').replace(/\s*\/\s*/g, ', ').replace(/\s+/g, ' ').trim();
 
-export function speak(text, lang) {
+export function speak(text, lang, rate = 0.9) {
   if (!canSpeak() || !lang || !text) return;
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(clean(text));
   u.lang = lang;
   const v = pickVoice(lang);
   if (v) u.voice = v;
-  u.rate = 0.9;
+  u.rate = rate;
   speechSynthesis.speak(u);
 }
 

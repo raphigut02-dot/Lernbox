@@ -315,6 +315,63 @@ function teiler() {
     steps: [`${a} = ${f(a)}`, `${b} = ${f(b)}`, `Alle Primfaktoren in der höchsten Anzahl: <b>${K}</b>`, `(Tipp: kgV = a · b : ggT = ${a} · ${b} : ${G})`] };
 }
 
+
+// Textaufgaben aus dem Alltag (passend zum Stoff der 5. Klasse)
+function textaufgabe() {
+  const name = pick(['Lena', 'Jonas', 'Mia', 'David', 'Sophie', 'Elias', 'Anna', 'Paul']);
+  const v = pick(['handy', 'handy2', 'fahrt', 'fahrzeit', 'kino', 'sparen', 'leiter', 'baum', 'rechteck', 'zinsen']);
+  if (v === 'handy') {
+    const G = ri(5, 15), p = pick([1, 2, 3]), x = ri(3, 20), K = G + p * x;
+    return { prompt: 'Textaufgabe – Handytarif', text: true, question: `Ein Handytarif kostet ${G} € Grundgebühr pro Monat und ${p} € pro verbrauchtem GB. ${name} verbraucht in einem Monat ${x} GB. Wie viel muss ${name} zahlen?`,
+      inputs: [{ label: 'Kosten', answer: K, unit: '€' }], steps: ['Kosten = Grundgebühr + Preis pro GB · GB', `K = ${G} + ${p} · ${x}`, `<b>K = ${K} €</b>`, 'Das ist eine lineare Funktion: K(x) = ' + p + 'x + ' + G] };
+  }
+  if (v === 'handy2') {
+    const G = ri(5, 15), p = pick([2, 3, 4]), x = ri(3, 15), K = G + p * x;
+    return { prompt: 'Textaufgabe – Handytarif', text: true, question: `Ein Tarif kostet ${G} € pro Monat plus ${p} € pro GB. ${name}s Rechnung beträgt ${K} €. Wie viele GB hat ${name} verbraucht?`,
+      inputs: [{ label: 'x =', answer: x, unit: 'GB' }], steps: [`Gleichung aufstellen: ${G} + ${p}x = ${K}`, `${p}x = ${K - G}`, `<b>x = ${x} GB</b>`] };
+  }
+  if (v === 'fahrt') {
+    const sp = ri(4, 12) * 10, t = pick([0.5, 1, 1.5, 2, 2.5, 3]), s = sp * t;
+    return { prompt: 'Textaufgabe – Geschwindigkeit', text: true, question: `Ein Zug fährt mit durchschnittlich ${sp} km/h. Wie weit kommt er in ${num(t)} Stunden?`,
+      inputs: [{ label: 's =', answer: s, unit: 'km' }], steps: ['Weg = Geschwindigkeit · Zeit (s = v · t)', `s = ${sp} · ${num(t)}`, `<b>s = ${num(s)} km</b>`] };
+  }
+  if (v === 'fahrzeit') {
+    const sp = pick([40, 50, 60, 80, 90, 100, 120]), min = pick([15, 30, 45, 60, 90, 120]), s = sp * min / 60;
+    return { prompt: 'Textaufgabe – Fahrzeit', text: true, question: `${name} fährt mit dem Auto der Eltern mit: ${num(s)} km bei durchschnittlich ${sp} km/h. Wie viele Minuten dauert die Fahrt?`,
+      inputs: [{ label: 't =', answer: min, unit: 'min' }], steps: ['Zeit = Weg : Geschwindigkeit (t = s : v)', `t = ${num(s)} : ${sp} = ${num(min / 60)} h`, `${num(min / 60)} h · 60 = <b>${min} min</b>`] };
+  }
+  if (v === 'kino') {
+    const E = ri(8, 12), Kp = E - ri(2, 4), x = ri(1, 5), y = ri(1, 6), n = x + y, P = E * x + Kp * y;
+    return { prompt: 'Textaufgabe – Gleichungssystem', text: true, question: `Eine Gruppe von ${n} Personen geht ins Kino. Erwachsene zahlen ${E} €, Kinder ${Kp} €. Insgesamt zahlen sie ${P} €. Wie viele Erwachsene (x) und Kinder (y) sind es?`,
+      inputs: [{ label: 'x =', answer: x }, { label: 'y =', answer: y }],
+      steps: [`I: x + y = ${n}`, `II: ${E}x + ${Kp}y = ${P}`, `Aus I: y = ${n} − x → in II einsetzen: ${E}x + ${Kp}(${n} − x) = ${P}`, `${E - Kp}x = ${P - Kp * n} → <b>x = ${x}</b>, <b>y = ${y}</b>`] };
+  }
+  if (v === 'sparen') {
+    const S = ri(0, 10) * 5, w = pick([5, 8, 10, 12, 15]), n = ri(4, 20), Z = S + w * n;
+    return { prompt: 'Textaufgabe – Sparen', text: true, question: `${name} hat schon ${S} € gespart und legt jede Woche ${w} € dazu. Nach wie vielen Wochen hat ${name} ${Z} € für neue Kopfhörer?`,
+      inputs: [{ label: 'n =', answer: n, unit: 'Wochen' }], steps: [`Gleichung: ${S} + ${w} · n = ${Z}`, `${w} · n = ${Z - S}`, `<b>n = ${n} Wochen</b>`] };
+  }
+  if (v === 'leiter') {
+    const [a0, b0, c0] = pick([[3, 4, 5], [6, 8, 10], [5, 12, 13], [9, 12, 15]]), f = pick([0.5, 1]);
+    const a = a0 * f, h = b0 * f, L = c0 * f;
+    return { prompt: 'Textaufgabe – Pythagoras', text: true, question: `Eine ${num(L)} m lange Leiter lehnt an einer Hauswand. Ihr Fuß steht ${num(a)} m von der Wand entfernt. In welcher Höhe berührt sie die Wand?`,
+      inputs: [{ label: 'h =', answer: h, unit: 'm' }], steps: ['Wand, Boden und Leiter bilden ein rechtwinkliges Dreieck – die Leiter ist die Hypotenuse.', `h² = ${num(L)}² − ${num(a)}² = ${num(L * L)} − ${num(a * a)} = ${num(h * h)}`, `<b>h = ${num(h)} m</b>`] };
+  }
+  if (v === 'baum') {
+    const d = ri(10, 40), al = pick([25, 30, 35, 40, 45, 50]), h = Math.round(d * Math.tan(al * Math.PI / 180) * 100) / 100;
+    return { prompt: 'Textaufgabe – Trigonometrie (auf 2 Dezimalen)', text: true, question: `${name} steht ${d} m von einem Baum entfernt und sieht die Baumspitze unter einem Höhenwinkel von ${al}°. Wie hoch ist der Baum? (Augenhöhe vernachlässigen)`,
+      inputs: [{ label: 'h ≈', answer: h, unit: 'm', tol: 0.02 }], steps: ['tan α = Gegenkathete : Ankathete = Höhe : Abstand', `h = ${d} · tan ${al}°`, `<b>h ≈ ${num(h)} m</b>`] };
+  }
+  if (v === 'rechteck') {
+    const b = ri(3, 12), k = ri(1, 6), A = b * (b + k);
+    return { prompt: 'Textaufgabe – quadratische Gleichung', text: true, question: `Ein rechteckiges Beet ist ${k} m länger als breit. Seine Fläche beträgt ${A} m². Wie breit ist das Beet?`,
+      inputs: [{ label: 'b =', answer: b, unit: 'm' }], steps: [`b · (b + ${k}) = ${A}`, `b² + ${k}b − ${A} = 0`, `Lösungsformel → b = ${b} (die negative Lösung passt nicht zu einer Länge)`, `<b>b = ${b} m</b>`] };
+  }
+  const K = ri(4, 40) * 50, p = pick([1, 1.5, 2, 2.5, 3, 4]), Z = K * p / 100;
+  return { prompt: 'Textaufgabe – Zinsen', text: true, question: `${name}s Oma legt ${K} € für ein Jahr auf ein Sparbuch mit ${num(p)} % Zinsen. Wie viele Zinsen bekommt sie nach einem Jahr?`,
+    inputs: [{ label: 'Z =', answer: Z, unit: '€' }], steps: ['Zinsen = Kapital · p / 100', `Z = ${K} · ${num(p)} / 100`, `<b>Z = ${num(Z)} €</b>`] };
+}
+
 export const TOPICS = [
   { lp: true, id: 'quadratisch', name: 'Quadratische Gleichungen', icon: '🧮', gen: quadratisch },
   { lp: true, id: 'gleichungen', name: 'Lineare Gleichungen', icon: '⚖️', gen: gleichung },
@@ -325,6 +382,7 @@ export const TOPICS = [
   { lp: true, id: 'potenzen', name: 'Potenzen', icon: '🔢', gen: potenz },
   { lp: true, id: 'binaer', name: 'Zahlensysteme', icon: '💻', gen: zahlensystem },
   { lp: true, id: 'teiler', name: 'ggT & kgV', icon: '🔗', gen: teiler },
+  { lp: true, id: 'text', name: 'Textaufgaben', icon: '📝', gen: textaufgabe },
   { id: 'brueche', name: 'Bruchrechnen', icon: '🍕', gen: bruch },
   { id: 'prozent', name: 'Prozent', icon: '💯', gen: prozent },
   { id: 'pythagoras', name: 'Pythagoras', icon: '📐', gen: pythagoras },

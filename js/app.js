@@ -1,3 +1,4 @@
+import { totalXP, bonusXP } from './store.js';
 import { data, save, uid, todayStr, addDays, recordAnswer, levelInfo, BADGES, currentStreak, exportJSON, importJSON, resetAll, checkBadges } from './store.js';
 import { isDue, applyAnswer, newCard, MAX_BOX } from './srs.js';
 import { TOPICS, checkNumber } from './mathgen.js';
@@ -6,6 +7,10 @@ import { EXPLAIN, explainKey } from './erklaerung.js';
 import { speak, langFor, canSpeak } from './speech.js';
 import { wikiTerm, wikiSearch, wikiSummary } from './wiki.js';
 import { hostSync, joinSync, errorText } from './sync.js';
+import { frTask, laTask, FR_TENSES, LA_TENSES } from './konjugation.js';
+import { pickEvents, yearText } from './zeitstrahl.js';
+import { challengeStatus, claimChallenges, weekKey, CHALLENGE_XP } from './challenges.js';
+import { SPECIES, ACCESSORIES, petState, petMood } from './pet.js';
 import { recognizeImage, parseVocab, splitSentences, tokenize, wordCore, suggestClozes } from './ocr.js';
 import { LEHRPLAN, LEHRPLAN_QUELLE } from './lehrplan.js';
 import { CATALOG, DEFAULT_SUBJECTS, LEHRPLAN_EXTRA } from './faecher.js';
@@ -130,10 +135,11 @@ function route() {
   const [p0, p1, p2] = parts;
   S?.pad?.destroy();
   S?.peer?.destroy();
+  if (S?.timer) clearInterval(S.timer);
   if (canSpeak()) speechSynthesis.cancel();
   S = null;
   setFocus(false);
-  const tab = !p0 ? 'start' : (p0 === 'fach' && p1 === 'mathe') || p0 === 'mathe' ? 'mathe' : p0;
+  const tab = !p0 ? 'start' : (p0 === 'fach' && p1 === 'mathe') || p0 === 'mathe' ? 'mathe' : ['aufgaben', 'noten', 'stundenplan', 'probe'].includes(p0) ? 'plan' : p0 === 'bericht' ? 'erfolge' : p0;
   document.querySelectorAll('.tabbar a').forEach(a => a.classList.toggle('active', a.dataset.tab === tab));
   window.scrollTo(0, 0);
   switch (p0) {
@@ -147,6 +153,16 @@ function route() {
     case 'import': return startImport(p1);
     case 'faecher': return renderSubjectManager();
     case 'abgleich': return renderSync();
+    case 'probe': return startProbe(p1);
+    case 'fehler': return renderErrors();
+    case 'hoeren': return startHear(p1);
+    case 'verben': return startVerbs(p1);
+    case 'zeitstrahl': return startTimeline();
+    case 'haustier': return renderPet();
+    case 'aufgaben': return renderTodos();
+    case 'noten': return renderGrades();
+    case 'stundenplan': return renderTimetable();
+    case 'bericht': return renderReport();
     case 'erfolge': return renderAchievements();
     case 'einstellungen': return renderSettings();
     default: return renderHome();
@@ -171,9 +187,10 @@ function greeting() {
 }
 
 function renderHome() {
+  checkChallengeRewards();
   setHeader('Lernbox');
   const t = data.stats.days[todayStr()] || 0, goal = data.settings.goal;
-  const lv = levelInfo(data.stats.xp), streak = currentStreak();
+  const lv = levelInfo(totalXP()), streak = currentStreak();
   const dueAll = data.cards.filter(isReview).length;
   const name = data.settings.name;
   const tiles = activeKeys().map(k => [k, SUBJECTS[k]]).map(([k, s]) => {
@@ -189,11 +206,14 @@ function renderHome() {
       <div class="hero-text">
         <p class="hello">${greeting()}${name ? ', ' + esc(name) : ''}!</p>
         <h2>${t >= goal ? 'Tagesziel geschafft 🎉' : t === 0 ? 'Bereit für heute?' : `Noch ${goal - t} bis zum Tagesziel`}</h2>
-        <div class="chips"><span class="chip">🔥 ${plural(streak, 'Tag', 'Tage')}</span><span class="chip">⭐ Level ${lv.level}</span><span class="chip">${data.stats.xp} XP</span></div>
+        <div class="chips"><span class="chip">🔥 ${plural(streak, 'Tag', 'Tage')}</span><span class="chip">⭐ Level ${lv.level}</span><span class="chip">${totalXP()} XP</span></div>
       </div>
       <div class="ring" style="--p:${Math.min(1, t / goal)}"><span>${t}/${goal}</span></div>
     </section>
     ${data.decks.length ? homePlanHTML() : ''}
+    ${homeTodosHTML()}
+    ${homeTomorrowHTML()}
+    ${data.decks.length ? `<div class="home-duo">${petCardHTML()}${errorBtnHTML()}</div>${challengesHTML(true)}` : ''}
     ${dueAll ? `<a class="due-banner" href="#/lernen/alle"><span>🃏 ${plural(dueAll, 'Karte ist', 'Karten sind')} heute dran</span><b>Lernen →</b></a>` : ''}
     <h3 class="section-title">Fächer</h3>
     <div class="subject-grid">${tiles}</div>
@@ -269,7 +289,8 @@ function renderSubject(key) {
       <h3 class="section-title">Lernkarten (Formeln, Begriffe)</h3>` : ''}
     ${due ? `<a class="btn primary" style="width:100%;margin:8px 0 14px" href="#/lernen/fach:${key}">🃏 Alle fälligen lernen (${due})</a>` : ''}
     ${decks.length ? `<div class="deck-list">${deckHTML}</div>` : `<div class="empty"><div class="big">${s.icon}</div><p>Noch keine Stapel in ${s.name}.<br>Ein Stapel ist z. B. eine Lektion oder ein Kapitel.</p></div>`}
-    <div class="footer-actions"><button class="btn primary" data-act="newDeck" data-subject="${key}">＋ Neuer Stapel</button></div>`;
+    <div class="footer-actions"><button class="btn primary" data-act="newDeck" data-subject="${key}">＋ Neuer Stapel</button></div>
+    ${subjectExtrasHTML(key)}`;
 }
 
 A.newDeck = el => {
@@ -313,6 +334,7 @@ function renderDeck(id) {
       <a class="action primary" href="#/lernen/${id}">🃏 Lernen<small>${due ? plural(due, 'Karte', 'Karten') + ' dran' : fresh ? fresh + ' neu' : 'Alles erledigt'}</small></a>
       <a class="action" href="#/quiz/${id}">❓ Quiz<small>Multiple Choice</small></a>
       ${d.type === 'vokabel' ? `<a class="action" href="#/schreiben/${id}">✍️ Schreiben<small>Wort eintippen</small></a>` : ''}
+      ${speakLang(d) && canSpeak() ? `<a class="action" href="#/hoeren/${id}">🎧 Hören<small>Gehörtes schreiben</small></a>` : ''}
       <a class="action" href="#/import/${id}">📷 Aus Foto<small>Text erkennen</small></a>
     </div>
     ${d.type === 'vokabel' ? `<div class="segmented">
@@ -386,13 +408,19 @@ function startLearn(target, free) {
   if (target === 'alle') { cards = data.cards; back = '#/'; title = 'Alle Fächer'; }
   else if (target?.startsWith('fach:')) { const k = target.slice(5); cards = cardsOfSubject(k); back = '#/fach/' + k; title = SUBJECTS[k]?.name; color = SUBJECTS[k]?.color; }
   else if (target?.startsWith('plan:')) return startPlanLearn(target);
+  else if (target === 'fehler' || target?.startsWith('fehler:')) {
+    const k = target.split(':')[1];
+    cards = (k ? cardsOfSubject(k) : data.cards).filter(isErrorCard).sort((a, b) => (b.wrong || 0) - (a.wrong || 0));
+    back = '#/fehler'; title = 'Fehlertraining' + (k && SUBJECTS[k] ? ': ' + SUBJECTS[k].name : ''); color = SUBJECTS[k]?.color;
+    var errorMode = true;
+  }
   else { const d = deckById(target); if (!d) return go('#/'); cards = cardsOfDeck(d.id); back = '#/stapel/' + d.id; title = d.name; color = SUBJECTS[d.subject].color; }
   setHeader(title || 'Lernen', back, color);
   setFocus(true);
-  const pool = free ? cards : cards.filter(isDue);
+  const pool = free || errorMode ? cards : cards.filter(isDue);
   if (!pool.length) {
     view.innerHTML = `<div class="end"><div class="big">${cards.length ? '🎉' : '🗂️'}</div>
-      <h2>${cards.length ? 'Für heute ist alles erledigt!' : 'Noch keine Karten'}</h2>
+      <h2>${errorMode ? 'Keine offenen Fehler!' : cards.length ? 'Für heute ist alles erledigt!' : 'Noch keine Karten'}</h2>
       <p>${cards.length ? 'Die Karten kommen wieder, wenn es Zeit zum Wiederholen ist.' : 'Lege zuerst ein paar Karten an.'}</p>
       <div class="stack" style="margin-top:22px">${cards.length ? `<a class="btn primary" href="#/lernen/${encodeURIComponent(target)}/frei">Trotzdem alle üben</a>` : ''}<a class="btn" href="${back}">Zurück</a></div></div>`;
     return;
@@ -608,6 +636,7 @@ function renderLearnEnd() {
 }
 
 function renderEnd(icon, title, lines, back) {
+  setTimeout(checkChallengeRewards, 400);
   view.innerHTML = `<div class="end"><div class="big">${icon}</div><h2>${title}</h2>${lines.map(l => `<p>${l}</p>`).join('')}
     <div class="xp-gain">+${S.xp} XP</div>
     <div class="stack"><button class="btn primary" data-act="again">Nochmal</button><a class="btn" href="${back}">Fertig</a></div></div>`;
@@ -996,17 +1025,18 @@ function todayOverview() {
 
 function renderPlan() {
   setHeader('Lernplan');
+  const nav = planNav('plan');
   const { exams, all, tasks, open, minutes } = todayOverview();
   const past = pastExams();
   if (!exams.length) {
-    view.innerHTML = `<div class="empty"><div class="big">📅</div><h2 style="color:var(--text)">Wann ist die nächste Schularbeit?</h2>
+    view.innerHTML = `${nav}<div class="empty"><div class="big">📅</div><h2 style="color:var(--text)">Wann ist die nächste Schularbeit?</h2>
       <p>Trag Fach, Datum und Themen ein – die Lernbox verteilt den Stoff automatisch auf die Tage bis dahin, damit sich alles ausgeht.</p></div>
       <div class="footer-actions"><a class="btn primary" href="#/plan/neu">＋ Schularbeit eintragen</a></div>
       ${past.length ? pastHTML(past) : ''}`;
     return;
   }
-  view.innerHTML = `
-    <div class="row-between" style="margin-top:4px"><h3>Heute</h3><span class="muted small">${open.length ? `ca. ${Math.max(5, minutes)} Minuten` : ''}</span></div>
+  view.innerHTML = `${nav}
+    <div class="row-between" style="margin-top:12px"><h3>Heute</h3><span class="muted small">${open.length ? `ca. ${Math.max(5, minutes)} Minuten` : ''}</span></div>
     ${tasks.length ? `<div class="tasks">${tasks.map(taskHTML).join('')}</div>` : '<div class="card muted">Heute ist lernfrei 😎</div>'}
     ${tasks.length && !open.length ? '<p class="center" style="margin:14px 0 0">🎉 <b>Alles für heute erledigt!</b></p>' : ''}
     <div class="row-between"><h3>Schularbeiten & Tests</h3><a class="btn small primary" href="#/plan/neu">＋ Neu</a></div>
@@ -1041,13 +1071,13 @@ function examCardHTML(e, p) {
     <p class="small" style="margin:10px 0 6px">${status}</p>
     <div class="chips-row">${decks.map(d => `<span class="tchip">${esc(d.name)}</span>`).join('')}${(e.topics || []).map(t => `<span class="tchip">📐 ${esc(topicName(t))}</span>`).join('')}</div>
     ${!p.isExamDay ? `<details class="days"><summary>Plan bis zur ${esc(EXAM_TYPES[e.type] || 'Schularbeit')} (${plural(p.days.length, 'Lerntag', 'Lerntage')})</summary><ul>${days}</ul></details>` : ''}
-    <div class="row" style="justify-content:flex-end;margin-top:8px"><a class="btn small" href="#/plan/bearbeiten/${e.id}">Bearbeiten</a><button class="btn small danger" data-act="deleteExam" data-id="${e.id}">Löschen</button></div>
+    <div class="row" style="justify-content:flex-end;margin-top:8px;flex-wrap:wrap"><a class="btn small primary" href="#/probe/${e.id}">📝 Probe-Schularbeit</a><a class="btn small" href="#/plan/bearbeiten/${e.id}">Bearbeiten</a><button class="btn small danger" data-act="deleteExam" data-id="${e.id}">Löschen</button></div>
   </div>`;
 }
 
 function pastHTML(past) {
-  return `<details class="card" style="margin-top:18px"><summary class="muted">Vergangene (${past.length})</summary>
-    <div class="list" style="margin-top:10px;box-shadow:none">${past.map(e => `<div><span>${SUBJECTS[e.subject].icon} ${esc(examTitle(e))} · ${fmtDay(e.date)}</span><button class="btn small danger" data-act="deleteExam" data-id="${e.id}">✕</button></div>`).join('')}</div></details>`;
+  return `<details class="card" style="margin-top:18px" ${past.some(e => !data.grades.some(g => g.examId === e.id) && e.date >= addDays(todayStr(), -14)) ? 'open' : ''}><summary class="muted">Vergangene (${past.length}) – Note eintragen</summary>
+    <div class="list" style="margin-top:10px;box-shadow:none">${past.map(e => `<div><span>${SUBJECTS[e.subject].icon} ${esc(examTitle(e))} · ${fmtDay(e.date)}</span><span class="row" style="gap:6px">${data.grades.some(g => g.examId === e.id) ? '' : `<button class="btn small" data-act="gradeFromExam" data-id="${e.id}">🎓 Note</button>`}<button class="btn small danger" data-act="deleteExam" data-id="${e.id}">✕</button></span></div>`).join('')}</div></details>`;
 }
 
 A.deleteExam = el => {
@@ -1319,6 +1349,587 @@ function mathStatsHTML() {
       <span class="muted small">✅ ${m.solo} · 💡 ${m.help} · ❌ ${m.wrong}</span></div>${bar(m)}</div>`).join('')}
       <p class="muted small" style="margin:10px 0 0">Grün = selbstständig gelöst, gelb = mit Erklärung gelöst, rot = falsch. Viel Gelb oder Rot zeigt, welches Thema noch Übung braucht.</p></div>`;
 }
+/* ========== Probe-Schularbeit (mit Zeitlimit und Note) ========== */
+const NOTEN = [[87.5, 1, 'Sehr gut'], [75, 2, 'Gut'], [62.5, 3, 'Befriedigend'], [50, 4, 'Genügend'], [0, 5, 'Nicht genügend']];
+const noteFor = p => NOTEN.find(g => p >= g[0]);
+
+function probeSource(target) {
+  if (target?.startsWith('fach:')) {
+    const k = target.slice(5);
+    if (!SUBJECTS[k]) return null;
+    return { title: SUBJECTS[k].name, subject: k, examId: null, cards: cardsOfSubject(k), topics: k === 'mathe' ? TOPICS.filter(t => t.lp).map(t => t.id) : [] };
+  }
+  const e = examById(target);
+  return e ? { title: examTitle(e), subject: e.subject, examId: e.id, cards: examCards(e), topics: e.topics || [] } : null;
+}
+function startProbe(target) {
+  const src = probeSource(target);
+  if (!src) return go('#/plan');
+  setHeader('Probe-Schularbeit', src.examId ? '#/plan' : '#/fach/' + src.subject, SUBJECTS[src.subject].color);
+  setFocus(true);
+  if (!src.cards.length && !src.topics.length) {
+    view.innerHTML = `<div class="end"><div class="big">📝</div><h2>Noch kein Stoff</h2><p>Für eine Probe-Schularbeit braucht es Karten oder Mathe-Themen.</p><div class="stack"><a class="btn" href="#/plan">Zurück</a></div></div>`;
+    return;
+  }
+  S = { kind: 'probe-setup', target, src, n: 15, min: 30 };
+  renderProbeSetup();
+}
+function renderProbeSetup() {
+  const { src } = S;
+  view.innerHTML = `<div class="card"><h2 style="margin-top:0">📝 ${esc(src.title)}</h2>
+      <p>Wie bei einer echten Schularbeit: <b>keine Erklärungen, keine Hilfen, kein Zurück</b>. Die Zeit läuft mit, am Ende gibt es eine Note.</p>
+      <p class="muted small" style="margin-bottom:0">Stoff: ${plural(src.cards.length, 'Karte', 'Karten')}${src.topics.length ? ` · ${plural(src.topics.length, 'Mathe-Thema', 'Mathe-Themen')}` : ''}</p></div>
+    <h3 class="section-title">Wie viele Aufgaben?</h3><div class="segmented">${[10, 15, 20, 25].map(n => `<button data-act="probeN" data-v="${n}" class="${S.n === n ? 'on' : ''}">${n}</button>`).join('')}</div>
+    <h3 class="section-title">Zeit</h3><div class="segmented">${[15, 30, 50].map(m => `<button data-act="probeMin" data-v="${m}" class="${S.min === m ? 'on' : ''}">${m} Minuten</button>`).join('')}</div>
+    <button class="btn primary" style="width:100%;margin-top:22px" data-act="probeGo">Los geht's – die Zeit startet</button>`;
+}
+A.probeN = el => { S.n = +el.dataset.v; renderProbeSetup(); };
+A.probeMin = el => { S.min = +el.dataset.v; renderProbeSetup(); };
+A.probeGo = () => {
+  const { src, n, min, target } = S;
+  const items = [];
+  const nMath = src.topics.length ? (src.cards.length ? Math.round(n / 2) : n) : 0;
+  for (let i = 0; i < nMath; i++) {
+    const tp = TOPICS.find(t => t.id === src.topics[i % src.topics.length]);
+    if (tp) items.push({ kind: 'math', task: { ...tp.gen(), topicId: tp.id }, label: tp.name.replace('­', '') });
+  }
+  for (const c of shuffle(src.cards).slice(0, n - items.length)) {
+    const d = deckById(c.deckId), rev = d.type === 'vokabel' && Math.random() < 0.5;
+    let mode = d.type === 'vokabel' || isShort(c.back) ? 'type' : clozeWord(c.back) ? 'cloze' : mcPool(c, d).length >= 3 ? 'mc' : 'type';
+    const it = { kind: 'card', cardId: c.id, rev, mode, label: d.name };
+    if (mode === 'mc') it.opts = shuffle([c.back, ...shuffle(mcPool(c, d)).slice(0, 3)]);
+    items.push(it);
+  }
+  S = { kind: 'probe', target, src, items: shuffle(items), i: 0, results: [], startedAt: Date.now(), endAt: Date.now() + min * 60000, xp: 0, min };
+  S.timer = setInterval(probeTick, 1000);
+  renderProbeQ();
+};
+function probeTick() {
+  if (!S || S.kind !== 'probe') return;
+  const left = Math.max(0, S.endAt - Date.now()), m = Math.floor(left / 60000), sec = Math.floor(left / 1000) % 60;
+  const el = $('#ptimer');
+  if (el) { el.textContent = `⏱ ${m}:${String(sec).padStart(2, '0')}`; el.classList.toggle('low', left < 120000); }
+  if (left <= 0) finishProbe(true);
+}
+function renderProbeQ() {
+  const it = S.items[S.i], pen = penMode();
+  S.pad?.destroy(); S.pad = null;
+  const head = `${progressBar(S.i / S.items.length)}<div class="session-meta" style="justify-content:space-between"><span>Aufgabe ${S.i + 1} von ${S.items.length} · ${esc(it.label)}</span><b id="ptimer" class="ptimer"></b></div>`;
+  const btns = `<div class="answer-row"><button type="button" class="btn" data-act="probeSkip">Weiß nicht</button><button class="btn primary">Abgeben →</button></div>`;
+  if (it.kind === 'math') {
+    const t = it.task;
+    view.innerHTML = `${head}<div class="card math-q"><div class="prompt">${t.prompt}</div><div class="expr ${t.text ? 'text' : ''}">${t.question}</div></div>
+      ${pen ? '<div id="padBox"></div>' : ''}
+      <form id="pf" class="math-inputs ${pen ? 'pen' : ''}">${t.inputs.map((inp, i) => `<label class="math-in"><span>${inp.label}</span><input class="input" name="a${i}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">${inp.unit ? `<em>${inp.unit}</em>` : ''}</label>`).join('')}${btns}</form>`;
+    if (pen) S.pad = createPad($('#padBox'), { height: 300 });
+  } else {
+    const c = cardById(it.cardId), d = deckById(c?.deckId);
+    if (!c || !d) { S.i++; return S.i < S.items.length ? renderProbeQ() : finishProbe(false); }
+    const [l1, l2] = labels(d), q = it.rev ? c.back : c.front;
+    const qBox = `<div class="card quiz-q"><div class="lbl muted small" style="font-weight:600;margin-bottom:8px">${esc(it.rev ? l2 : l1)}</div>${fmt(q)}</div>`;
+    if (it.mode === 'mc') {
+      view.innerHTML = `${head}${qBox}<div class="options">${it.opts.map((o, k) => `<button class="btn option" data-act="probePick" data-k="${k}">${fmt(o)}</button>`).join('')}</div>`;
+    } else {
+      const cz = it.mode === 'cloze' ? clozeWord(c.back) : null;
+      view.innerHTML = `${head}${qBox}${cz ? `<div class="card cloze-box">${cz.toks.map((t, j) => (j === cz.j ? t.replace(cz.word, '<span class="gap">?</span>') : esc(t))).join(' ')}</div>` : ''}
+        <form id="pf" style="margin-top:14px"><input class="input ${pen ? 'pen-in' : ''}" id="pi" placeholder="${cz ? 'Fehlendes Wort' : esc(it.rev ? l1 : l2)} …" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">${btns}</form>`;
+    }
+  }
+  $('#pf')?.addEventListener('submit', e => { e.preventDefault(); probeAnswer(false); });
+  if (!pen) $('#pf input')?.focus();
+  probeTick();
+}
+function probeAnswer(skip, picked) {
+  const it = S.items[S.i];
+  let ok = false, given = '', correct = '', qText = '';
+  if (it.kind === 'math') {
+    const t = it.task, vals = [...document.querySelectorAll('#pf input')].map(x => x.value);
+    if (!skip && vals.some(v => !v.trim())) return toast('Bitte alle Felder ausfüllen – oder „Weiß nicht“.');
+    const chk = order => vals.every((v, i) => checkNumber(v, t.inputs[order[i]].answer, t.inputs[order[i]].tol) === true);
+    const idx = t.inputs.map((_, i) => i);
+    ok = !skip && (chk(idx) || (t.unordered && chk([...idx].reverse())));
+    given = skip ? '—' : vals.join(', '); correct = mathSolution(t); qText = t.question.replace(/<[^>]+>/g, ' ');
+    const ev = recordAnswer(ok, 'mathe', 'math', { helped: false, topic: t.topicId });
+    S.xp += ev.xp; handleEvents(ev);
+  } else {
+    const c = cardById(it.cardId), d = deckById(c.deckId);
+    qText = it.rev ? c.back : c.front;
+    if (it.mode === 'mc') { given = skip ? '—' : it.opts[picked]; correct = c.back; ok = !skip && given === c.back; }
+    else {
+      const input = skip ? '' : $('#pi').value;
+      if (!skip && !input.trim()) return toast('Schreib eine Antwort – oder „Weiß nicht“.');
+      const ans = it.mode === 'cloze' ? clozeWord(c.back).word : it.rev ? c.front : c.back;
+      ok = !skip && judge(input, ans, d.type === 'vokabel' && it.rev) !== 'wrong';
+      given = skip ? '—' : input; correct = ans;
+    }
+    applyAnswer(c, ok); capDueForExams(c);
+    const ev = recordAnswer(ok, d.subject);
+    S.xp += ev.xp; handleEvents(ev);
+  }
+  S.results.push({ label: it.label, q: qText, given, correct, ok });
+  save();
+  S.i++;
+  S.i < S.items.length ? renderProbeQ() : finishProbe(false);
+}
+A.probeSkip = () => probeAnswer(true);
+A.probePick = el => probeAnswer(false, +el.dataset.k);
+function finishProbe(timeout) {
+  clearInterval(S.timer); S.timer = null;
+  S.pad?.destroy(); S.pad = null;
+  for (let i = S.results.length; i < S.items.length; i++) S.results.push({ label: S.items[i].label, q: '(nicht mehr bearbeitet)', given: '—', correct: '', ok: false });
+  const total = S.results.length, right = S.results.filter(r => r.ok).length, p = total ? right / total * 100 : 0, [, note, noteName] = noteFor(p);
+  const per = {};
+  for (const r of S.results) { const x = per[r.label] = per[r.label] || { a: 0, c: 0 }; x.a++; if (r.ok) x.c++; }
+  const dur = Math.round((Date.now() - S.startedAt) / 1000);
+  data.tests.push({ id: uid(), date: todayStr(), subject: S.src.subject, examId: S.src.examId, title: S.src.title, total, right, pct: Math.round(p), note, dur, per, upd: Date.now() });
+  save();
+  const xp = S.xp, s = SUBJECTS[S.src.subject];
+  view.innerHTML = `<div class="end" style="padding-bottom:10px"><div class="note-big n${note}">${note}</div><h2>${noteName}</h2>
+      <p>${right} von ${total} richtig (${Math.round(p)} %) · ${fmtTime(dur)}${timeout ? ' · ⏰ Zeit abgelaufen' : ''}</p><div class="xp-gain">+${xp} XP</div></div>
+    <h3 class="section-title">Nach Themen</h3>
+    <div class="card">${Object.entries(per).map(([l, x]) => `<div class="mrow"><div class="mhead"><span>${esc(l)}</span><span class="muted small">${x.c} von ${x.a}</span></div><div class="mbar"><i style="width:${x.c / x.a * 100}%;background:${x.c / x.a >= 0.75 ? '#16a34a' : x.c / x.a >= 0.5 ? '#f59e0b' : '#e5484d'}"></i></div></div>`).join('')}</div>
+    <h3 class="section-title">Deine Antworten</h3>
+    <div class="list">${S.results.map(r => `<div class="li" style="align-items:flex-start"><span style="min-width:0"><b style="display:block">${r.ok ? '✅' : '❌'} ${esc(r.q).slice(0, 120)}</b>
+      <span class="muted small">Deine Antwort: ${esc(r.given)}${r.ok ? '' : ` · richtig: <b>${r.correct.includes('<') ? r.correct : esc(r.correct)}</b>`}</span></span></div>`).join('')}</div>
+    <p class="muted small">Die Note ist ein Richtwert nach dem üblichen Schema (ab 87,5 % Sehr gut, ab 75 % Gut, ab 62,5 % Befriedigend, ab 50 % Genügend) – jede Lehrkraft legt ihre eigenen Grenzen fest.</p>
+    <div class="stack" style="margin:16px 0"><a class="btn primary" href="#/fehler">🔁 Fehler üben</a><button class="btn" data-act="again">Nochmal</button><a class="btn" href="${S.src.examId ? '#/plan' : '#/fach/' + S.src.subject}">Fertig</a></div>`;
+  S = { kind: 'probe-done', xp };
+  if (note <= 2) celebrate(note === 1 ? '🏆' : '🎉', `Probe-Schularbeit: ${noteName}!`, `${s.icon} ${right} von ${total} richtig`);
+  checkChallengeRewards();
+}
+
+/* ========== Fehlertraining ========== */
+const isErrorCard = c => (c.wrong || 0) > 0 && (c.box || 0) < 3;
+function renderErrors() {
+  setHeader('Fehlertraining', '#/');
+  const keys = [...new Set([...activeKeys(), ...data.decks.map(d => d.subject)])].filter(k => SUBJECTS[k]);
+  const rows = keys.map(k => [k, cardsOfSubject(k).filter(isErrorCard).length]).filter(([, n]) => n);
+  const total = rows.reduce((n, [, x]) => n + x, 0);
+  const weakMath = TOPICS.map(t => [t, data.mathStats[t.id]]).filter(([, m]) => m && (m.wrong + m.help) >= 3 && (m.wrong + m.help) / (m.solo + m.help + m.wrong) >= 0.3)
+    .sort((a, b) => (b[1].wrong + b[1].help) / (b[1].solo + b[1].help + b[1].wrong) - (a[1].wrong + a[1].help) / (a[1].solo + a[1].help + a[1].wrong));
+  view.innerHTML = `<p class="muted small" style="margin-top:4px">Hier landet alles, was zuletzt falsch war. Eine Karte verlässt die Liste, sobald sie 3-mal hintereinander richtig beantwortet wurde.</p>
+    ${total ? `<a class="btn primary" style="width:100%;margin:6px 0 14px" href="#/lernen/fehler">🔁 Alle Fehler üben (${total})</a>
+      <div class="list">${rows.map(([k, n]) => `<a class="li" href="#/lernen/fehler:${k}"><span>${SUBJECTS[k].icon} ${esc(SUBJECTS[k].name)}</span><span class="wrong-pill">${plural(n, 'Fehler', 'Fehler')}</span></a>`).join('')}</div>`
+      : '<div class="empty"><div class="big">🎉</div><p>Keine offenen Fehler bei den Karten!</p></div>'}
+    ${weakMath.length ? `<h3 class="section-title">Mathe-Themen mit vielen Fehlern</h3><div class="list">${weakMath.map(([t, m]) => `<a class="li" href="#/mathe/${t.id}"><span>${t.icon} ${t.name.replace('­', '')}</span><span class="muted small">❌ ${m.wrong} · 💡 ${m.help} · ✅ ${m.solo}</span></a>`).join('')}</div>` : ''}`;
+}
+
+/* ========== Hörtraining ========== */
+function startHear(deckId) {
+  const d = deckById(deckId), lang = speakLang(d);
+  if (!d) return go('#/');
+  const back = '#/stapel/' + d.id;
+  setHeader('Hören: ' + d.name, back, SUBJECTS[d.subject].color);
+  setFocus(true);
+  if (!lang || !canSpeak()) { view.innerHTML = `<div class="end"><div class="big">🎧</div><h2>Für diesen Stapel gibt es keine Stimme</h2><div class="stack"><a class="btn" href="${back}">Zurück</a></div></div>`; return; }
+  const cards = cardsOfDeck(d.id);
+  const list = [...shuffle(cards.filter(c => c.seen)), ...shuffle(cards.filter(c => !c.seen))].slice(0, 10).map(c => c.id);
+  S = { kind: 'hear', deckId: d.id, list, i: 0, right: 0, xp: 0, lang, back };
+  renderHear();
+}
+function renderHear() {
+  const c = cardById(S.list[S.i]), pen = penMode();
+  S.answered = false;
+  view.innerHTML = `${progressBar(S.i / S.list.length)}<div class="session-meta">Wort ${S.i + 1} von ${S.list.length}</div>
+    <div class="card center hear-box"><p class="muted" style="margin-top:0">Hör genau hin und schreib, was du hörst.</p>
+      <div class="row" style="justify-content:center"><button class="btn primary big-play" data-act="hearPlay">🔊 Anhören</button><button class="btn" data-act="hearSlow">🐢 Langsam</button></div></div>
+    <form id="hf" style="margin-top:14px"><input class="input ${pen ? 'pen-in' : ''}" id="hi" placeholder="Was hast du gehört?" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+      <div id="hfb"></div><div class="answer-row" id="hbtn"><button type="button" class="btn" data-act="hearSkip">Weiß nicht</button><button class="btn primary">Prüfen</button></div></form>`;
+  $('#hf').addEventListener('submit', e => { e.preventDefault(); S.answered ? hearNext() : hearCheck(false); });
+  setTimeout(() => speak(c.front, S.lang), 300);
+}
+A.hearPlay = () => speak(cardById(S.list[S.i]).front, S.lang);
+A.hearSlow = () => speak(cardById(S.list[S.i]).front, S.lang, 0.55);
+A.hearSkip = () => { if (!S.answered) hearCheck(true); };
+function hearCheck(skip) {
+  const c = cardById(S.list[S.i]), input = skip ? '' : $('#hi').value;
+  if (!skip && !input.trim()) return toast('Schreib zuerst, was du gehört hast.');
+  const r = skip ? 'wrong' : judge(input, c.front, true), ok = r !== 'wrong';
+  S.answered = true; if (ok) S.right++;
+  $('#hi').readOnly = true; $('#hi').classList.add(ok ? 'right' : 'wrong');
+  $('#hfb').innerHTML = `<div class="feedback ${ok ? 'ok' : 'bad'}">${ok ? (r === 'ok' ? '✓ Richtig gehört!' : '✓ Richtig – achte auf die Schreibweise:') : '✗ Es war:'} <b>${esc(c.front)}</b> <span class="muted">= ${esc(c.back)}</span></div>`;
+  $('#hbtn').innerHTML = `<span></span><button class="btn primary">Weiter →</button>`;
+  const ev = recordAnswer(ok, deckById(c.deckId).subject, 'hear');
+  S.xp += ev.xp; handleEvents(ev);
+}
+function hearNext() {
+  S.i++;
+  if (S.i < S.list.length) return renderHear();
+  renderEnd(S.right >= 9 ? '🎧' : '💪', `${S.right} von ${S.list.length} richtig gehört`, ['Hören und Schreiben zusammen – so lernt man Vokabeln am besten.'], S.back);
+  checkChallengeRewards();
+}
+
+/* ========== Verben konjugieren ========== */
+function startVerbs(k) {
+  if (k !== 'franz' && k !== 'latein') return go('#/');
+  setHeader(k === 'franz' ? 'Verben: Französisch' : 'Verben: Latein', '#/fach/' + k, SUBJECTS[k].color);
+  setFocus(true);
+  const all = Object.keys(k === 'franz' ? FR_TENSES : LA_TENSES);
+  S = { kind: 'verbs', k, tenses: S?.kind === 'verbs' && S.k === k ? S.tenses : all, n: 0, total: 10, right: 0, xp: 0, back: '#/fach/' + k };
+  nextVerb();
+}
+function nextVerb() {
+  S.task = S.k === 'franz' ? frTask(S.tenses) : laTask(S.tenses);
+  S.answered = false;
+  renderVerb();
+}
+function renderVerb() {
+  const t = S.task, pen = penMode(), names = S.k === 'franz' ? FR_TENSES : LA_TENSES;
+  view.innerHTML = `${progressBar(S.n / S.total)}
+    <div class="chips-row" style="margin-bottom:10px">${Object.entries(names).map(([id, n]) => `<button class="tchip tense ${S.tenses.includes(id) ? 'on' : ''}" data-act="verbTense" data-v="${id}">${n}</button>`).join('')}</div>
+    <div class="card verb-q"><div class="muted small">Aufgabe ${S.n + 1} von ${S.total}</div>
+      <div class="verb">${esc(t.verb)} <span class="muted">(${esc(t.meaning)})</span></div>
+      <div class="verb-meta"><span>${esc(t.tense)}</span><span>${esc(t.person)}</span></div></div>
+    <form id="vf" style="margin-top:14px"><input class="input ${pen ? 'pen-in' : ''}" id="vi" placeholder="${S.k === 'franz' ? 'z. B. nous sommes allés' : 'Verbform'} …" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+      <div id="vfb"></div><div class="answer-row" id="vbtn"><button type="button" class="btn" data-act="verbSkip">Weiß nicht</button><button class="btn primary">Prüfen</button></div></form>`;
+  $('#vf').addEventListener('submit', e => { e.preventDefault(); S.answered ? verbNext() : verbCheck(false); });
+  if (!pen) $('#vi').focus();
+}
+A.verbTense = el => {
+  const v = el.dataset.v, has = S.tenses.includes(v);
+  if (has && S.tenses.length === 1) return toast('Mindestens eine Zeit muss ausgewählt sein.');
+  S.tenses = has ? S.tenses.filter(x => x !== v) : [...S.tenses, v];
+  if (!S.answered) nextVerb(); else renderVerbChips();
+};
+const renderVerbChips = () => document.querySelectorAll('.tense').forEach(b => b.classList.toggle('on', S.tenses.includes(b.dataset.v)));
+A.verbSkip = () => { if (!S.answered) verbCheck(true); };
+function verbCheck(skip) {
+  const t = S.task, input = skip ? '' : $('#vi').value;
+  if (!skip && !input.trim()) return toast('Schreib zuerst die Verbform.');
+  const rs = skip ? ['wrong'] : t.answers.map(a => judge(input, a, true));
+  const r = rs.includes('ok') ? 'ok' : rs.includes('accent') ? 'accent' : rs.includes('typo') ? 'typo' : 'wrong', ok = r !== 'wrong';
+  S.answered = true; if (ok) S.right++;
+  $('#vi').readOnly = true; $('#vi').classList.add(ok ? 'right' : 'wrong');
+  $('#vfb').innerHTML = `<div class="feedback ${ok ? 'ok' : 'bad'}">${ok ? (r === 'ok' ? '✓ Richtig!' : r === 'accent' ? '✓ Richtig – achte auf die Akzente:' : '✓ Richtig – kleiner Tippfehler:') : '✗ Richtig wäre:'} <b>${esc(t.show)}</b>
+    <table class="paradigm">${t.table.map((r2, i) => `<tr class="${i === t.row ? 'hl' : ''}">${r2.p ? `<td>${esc(r2.p)}</td>` : ''}<td>${esc(r2.f)}</td></tr>`).join('')}</table>
+    ${t.hint ? `<p class="small" style="margin:6px 0 0;font-weight:500">${esc(t.hint)}</p>` : ''}</div>`;
+  $('#vbtn').innerHTML = `<span></span><button class="btn primary">Weiter →</button>`;
+  const ev = recordAnswer(ok, S.k, 'conj');
+  S.xp += ev.xp; handleEvents(ev);
+}
+function verbNext() {
+  S.n++;
+  if (S.n < S.total) return nextVerb();
+  renderEnd(S.right >= 9 ? '🏆' : S.right >= 6 ? '💪' : '🌱', `${S.right} von ${S.total} Verben richtig`, ['Verben sitzen nur durch Wiederholen – morgen gleich nochmal!'], S.back);
+  checkChallengeRewards();
+}
+
+/* ========== Zeitstrahl-Spiel ========== */
+function startTimeline() {
+  setHeader('Zeitstrahl', '#/fach/geschichte', SUBJECTS.geschichte.color);
+  setFocus(true);
+  S = { kind: 'timeline', round: 0, total: 5, right: 0, xp: 0, back: '#/fach/geschichte' };
+  newTimelineRound();
+}
+function newTimelineRound() {
+  S.events = pickEvents(5); S.order = []; S.checked = false;
+  renderTimeline();
+}
+function renderTimeline() {
+  const posOf = i => S.order.indexOf(i);
+  const sorted = [...S.events].sort((a, b) => a.y - b.y);
+  view.innerHTML = `${progressBar(S.round / S.total)}<div class="session-meta">Runde ${S.round + 1} von ${S.total}</div>
+    <div class="card"><b>Tippe die Ereignisse in der richtigen Reihenfolge an – vom ältesten zum jüngsten.</b><p class="muted small" style="margin:4px 0 0">Nochmal tippen nimmt die letzte Auswahl zurück.</p></div>
+    <div class="tl-list">${S.events.map((e, i) => {
+      const p = posOf(i), res = S.checked ? (sorted[p] === e ? 'right' : 'wrong') : '';
+      return `<button class="btn tl-item ${p >= 0 ? 'picked' : ''} ${res}" data-act="tlPick" data-i="${i}"><span class="tl-num">${p >= 0 ? p + 1 : ''}</span><span class="tl-text">${esc(e.t)}</span>${S.checked ? `<span class="tl-year">${yearText(e.y)}</span>` : ''}</button>`;
+    }).join('')}</div>
+    <div id="tlfb"></div>
+    <button class="btn primary" style="width:100%;margin-top:12px" data-act="${S.checked ? 'tlNext' : 'tlCheck'}" ${!S.checked && S.order.length < S.events.length ? 'disabled' : ''}>${S.checked ? (S.round + 1 < S.total ? 'Nächste Runde →' : 'Ergebnis') : 'Prüfen'}</button>`;
+  if (S.checked) $('#tlfb').innerHTML = `<div class="feedback ${S.lastOk ? 'ok' : 'bad'}">${S.lastOk ? '✓ Perfekt – alles in der richtigen Reihenfolge!' : '✗ Nicht ganz. Richtig ist:'}${S.lastOk ? '' : `<ol class="steps">${sorted.map(e => `<li><b>${yearText(e.y)}</b> – ${esc(e.t)}</li>`).join('')}</ol>`}</div>`;
+}
+A.tlPick = el => {
+  if (S.checked) return;
+  const i = +el.dataset.i, p = S.order.indexOf(i);
+  if (p === -1) S.order.push(i); else if (p === S.order.length - 1) S.order.pop();
+  renderTimeline();
+};
+A.tlCheck = () => {
+  const sorted = [...S.events].sort((a, b) => a.y - b.y);
+  S.lastOk = S.order.every((idx, p) => S.events[idx] === sorted[p]);
+  S.checked = true; if (S.lastOk) S.right++;
+  const ev = recordAnswer(S.lastOk, 'geschichte', 'time');
+  S.xp += ev.xp; handleEvents(ev);
+  renderTimeline();
+};
+A.tlNext = () => {
+  S.round++;
+  if (S.round < S.total) return newTimelineRound();
+  renderEnd(S.right === S.total ? '🏆' : S.right >= 3 ? '💪' : '🌱', `${S.right} von ${S.total} Runden richtig`, ['Jahreszahlen merkt man sich am besten im Zusammenhang.'], S.back);
+  checkChallengeRewards();
+};
+
+/* ========== Wochen-Challenges ========== */
+function checkChallengeRewards() {
+  const fresh = claimChallenges();
+  if (!fresh.length) return;
+  save();
+  for (const c of fresh) celebrate('🏅', 'Wochen-Challenge geschafft!', `${c.text} · +${CHALLENGE_XP} XP`);
+}
+function challengesHTML(compact) {
+  const list = challengeStatus();
+  const doneN = list.filter(c => c.done).length;
+  return `<div class="card challenges ${compact ? 'compact' : ''}">
+    <div class="row-between" style="margin:0 0 8px"><b>🏅 Wochen-Challenges</b><span class="muted small">${doneN}/3 geschafft · je +${CHALLENGE_XP} XP</span></div>
+    ${list.map(c => `<div class="ch ${c.done ? 'done' : ''}"><span class="ch-ico">${c.done ? '✅' : c.icon}</span><div class="ch-body"><div class="ch-text">${esc(c.text)}</div>
+      <div class="bar"><i style="width:${Math.round(c.value / c.goal * 100)}%"></i></div></div><span class="ch-num">${c.value}${c.unit || ''}/${c.goal}${c.unit || ''}</span></div>`).join('')}
+    ${compact ? '' : '<p class="muted small" style="margin:8px 0 0">Jeden Montag gibt es drei neue Challenges.</p>'}</div>`;
+}
+
+/* ========== Lern-Haustier ========== */
+function petCardHTML() {
+  const p = data.settings.pet;
+  if (!p) return `<a class="pet-card" href="#/haustier"><span class="pet-emoji">🥚</span><div><b>Hol dir ein Lern-Haustier!</b><div class="muted small">Es wächst mit jedem Level.</div></div><b class="go">→</b></a>`;
+  const lv = levelInfo(totalXP()).level, st = petState(lv, p.species), [mood, moodText] = petMoodNow();
+  return `<a class="pet-card" href="#/haustier"><span class="pet-emoji">${st.emoji}${p.acc ? `<i class="acc">${p.acc}</i>` : ''}</span>
+    <div><b>${esc(p.name || st.stage)}</b> <span class="muted small">· ${st.stage}</span><div class="muted small">${mood} ${moodText}</div></div><b class="go">→</b></a>`;
+}
+function petMoodNow() {
+  const t = todayStr();
+  const lastDay = [...Object.keys(data.stats.days)].filter(d => data.stats.days[d] > 0 && d < t).sort().pop();
+  return petMood(data.stats.days[t] || 0, data.settings.goal, lastDay, t, addDays(t, -1));
+}
+function renderPet() {
+  setHeader('Lern-Haustier', '#/');
+  const p = data.settings.pet || { species: 'drache', name: '', acc: '' };
+  const lvl = levelInfo(totalXP()), st = petState(lvl.level, p.species), [mood, moodText] = petMoodNow();
+  view.innerHTML = `<div class="card center pet-big"><div class="pet-emoji xl bounce">${st.emoji}${p.acc ? `<i class="acc">${p.acc}</i>` : ''}</div>
+      <h2 style="margin:6px 0 0">${esc(p.name || st.stage)}</h2><p class="muted" style="margin:4px 0">${st.stage} · Level ${lvl.level}</p><p style="margin:4px 0">${mood} ${moodText}</p>
+      ${st.nextLevel ? `<p class="muted small">Nächste Stufe „${st.nextName}“ ab Level ${st.nextLevel} – noch ${Math.max(0, 50 * st.nextLevel * (st.nextLevel - 1) - totalXP())} XP</p>` : '<p class="muted small">Höchste Stufe erreicht! 🌟</p>'}</div>
+    <h3 class="section-title">Name</h3><input class="input" id="petName" value="${esc(p.name || '')}" placeholder="Gib deinem Haustier einen Namen" maxlength="20">
+    <h3 class="section-title">Art</h3><div class="pet-pick">${Object.entries(SPECIES).map(([k, sp]) => `<button class="btn ${p.species === k ? 'primary' : ''}" data-act="petSpecies" data-v="${k}">${petState(lvl.level, k).emoji} ${sp.name}</button>`).join('')}</div>
+    <h3 class="section-title">Zubehör</h3><div class="pet-pick">
+      <button class="btn ${!p.acc ? 'primary' : ''}" data-act="petAcc" data-v="">ohne</button>
+      ${ACCESSORIES.map(([l, e, n]) => lvl.level >= l ? `<button class="btn ${p.acc === e ? 'primary' : ''}" data-act="petAcc" data-v="${e}">${e} ${n}</button>` : `<button class="btn" disabled>🔒 ${n} (Level ${l})</button>`).join('')}</div>
+    <p class="muted small" style="margin-top:16px">Dein Haustier wächst, wenn du Level aufsteigst. Es wird nie krank oder traurig – höchstens schläfrig, wenn du länger nicht gelernt hast.</p>`;
+  $('#petName').addEventListener('change', e => { setPet({ name: e.target.value.trim() }); toast('Name gespeichert', 1200); });
+}
+const setPet = patch => { data.settings.pet = { species: 'drache', name: '', acc: '', ...(data.settings.pet || {}), ...patch }; save(); };
+A.petSpecies = el => { setPet({ species: el.dataset.v }); renderPet(); };
+A.petAcc = el => { setPet({ acc: el.dataset.v }); renderPet(); };
+
+/* ========== Unterseiten-Navigation im Plan-Bereich ========== */
+const planNav = active => `<div class="segmented subnav">${[['plan', '📅 Lernplan'], ['aufgaben', '📝 Aufgaben'], ['noten', '🎓 Noten'], ['stundenplan', '🗓️ Stunden']]
+  .map(([k, l]) => `<a href="#/${k}" class="${k === active ? 'on' : ''}">${l}</a>`).join('')}</div>`;
+
+/* ========== Hausübungen & Termine ========== */
+const TODO_KINDS = { hue: '📝 Hausübung', termin: '📌 Termin' };
+function renderTodos() {
+  setHeader('Aufgaben & Termine');
+  const t = todayStr(), open = data.todos.filter(x => !x.done).sort((a, b) => (a.due || '9').localeCompare(b.due || '9'));
+  const done = data.todos.filter(x => x.done).sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0)).slice(0, 10);
+  const groups = [['⚠️ Überfällig', x => x.due && x.due < t], ['Heute', x => x.due === t], ['Morgen', x => x.due === addDays(t, 1)], ['Später', x => !x.due || x.due > addDays(t, 1)]];
+  view.innerHTML = `${planNav('aufgaben')}
+    <div class="row-between" style="margin-top:12px"><h3>Offen (${open.length})</h3><button class="btn small primary" data-act="todoAdd">＋ Neu</button></div>
+    ${open.length ? groups.map(([title, f]) => { const xs = open.filter(f); return xs.length ? `<p class="todo-group">${title}</p><div class="list">${xs.map(todoRow).join('')}</div>` : ''; }).join('')
+      : '<div class="empty"><div class="big">✅</div><p>Nichts offen – genieß die Freizeit!</p></div>'}
+    ${done.length ? `<p class="todo-group">Erledigt</p><div class="list">${done.map(todoRow).join('')}</div>` : ''}`;
+}
+function todoRow(x) {
+  const s = SUBJECTS[x.subject], t = todayStr();
+  const when = !x.due ? '' : x.due === t ? 'heute' : x.due === addDays(t, 1) ? 'morgen' : fmtDay(x.due);
+  return `<div class="li todo ${x.done ? 'is-done' : ''} ${!x.done && x.due && x.due < t ? 'late' : ''}">
+    <button class="todo-check" data-act="todoToggle" data-id="${x.id}" aria-label="Erledigt">${x.done ? '✓' : ''}</button>
+    <span class="todo-main" data-act="todoEdit" data-id="${x.id}"><b>${esc(x.title)}</b><span class="muted small">${TODO_KINDS[x.kind] || ''}${s ? ` · ${s.icon} ${esc(s.name)}` : ''}${when ? ` · ${when}` : ''}</span></span></div>`;
+}
+A.todoToggle = el => { const x = data.todos.find(o => o.id === el.dataset.id); if (!x) return; x.done = !x.done; x.doneAt = x.done ? Date.now() : null; x.upd = Date.now(); save(); renderTodos(); };
+A.todoAdd = () => todoEditor();
+A.todoEdit = el => todoEditor(data.todos.find(o => o.id === el.dataset.id));
+function todoEditor(x) {
+  const keys = activeKeys();
+  modal(`<h2>${x ? 'Bearbeiten' : 'Neue Aufgabe'}</h2><form id="f">
+    <div class="segmented" style="margin:0 0 12px">${Object.entries(TODO_KINDS).map(([k, l]) => `<label class="seg"><input type="radio" name="kind" value="${k}" ${(x?.kind || 'hue') === k ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
+    <div class="field"><label>Was?</label><input class="input" name="title" required maxlength="80" value="${esc(x?.title || '')}" placeholder="z. B. Buch S. 42, Nr. 3–5"></div>
+    <div class="row" style="gap:10px;align-items:flex-start">
+      <div class="field" style="flex:1"><label>Fach</label><select class="input" name="subject"><option value="">–</option>${keys.map(k => `<option value="${k}" ${x?.subject === k ? 'selected' : ''}>${SUBJECTS[k].icon} ${esc(SUBJECTS[k].name)}</option>`).join('')}</select></div>
+      <div class="field" style="flex:1"><label>Bis wann?</label><input class="input" type="date" name="due" value="${x?.due || addDays(todayStr(), 1)}"></div></div>
+    <div class="row">${x ? '<button type="button" class="btn danger" data-act="todoDelete">Löschen</button><span style="flex:1"></span>' : ''}<button type="button" class="btn ghost" data-close>Abbrechen</button><button class="btn primary">Speichern</button></div></form>`,
+  (m, close) => {
+    m.dataset.id = x?.id || '';
+    $('#f', m).addEventListener('submit', e => {
+      e.preventDefault();
+      const fd = new FormData(e.target), v = { kind: fd.get('kind'), title: fd.get('title').trim(), subject: fd.get('subject'), due: fd.get('due'), upd: Date.now() };
+      if (!v.title) return;
+      if (x) Object.assign(x, v); else data.todos.push({ id: uid(), done: false, ...v });
+      save(); close(); renderTodos();
+    });
+  });
+}
+A.todoDelete = el => {
+  const m = el.closest('.modal'), id = m.dataset.id;
+  if (!confirm('Diesen Eintrag löschen?')) return;
+  markDeleted(id); data.todos = data.todos.filter(o => o.id !== id); save();
+  m.parentElement.remove(); renderTodos();
+};
+
+/* ========== Noten ========== */
+const GRADE_KINDS = { sa: ['Schularbeit', 2], test: ['Test', 1], muendlich: ['Mündliche Prüfung', 1], mitarbeit: ['Mitarbeit', 1], hue: ['Hausübung', 0.5], sonst: ['Sonstiges', 1] };
+const NOTE_NAMEN = { 1: 'Sehr gut', 2: 'Gut', 3: 'Befriedigend', 4: 'Genügend', 5: 'Nicht genügend' };
+const avgOf = gs => { const w = gs.reduce((n, g) => n + (g.weight || 1), 0); return w ? gs.reduce((n, g) => n + g.grade * (g.weight || 1), 0) / w : null; };
+const fmtAvg = a => a.toFixed(2).replace('.', ',');
+function renderGrades() {
+  setHeader('Noten');
+  const bySub = {};
+  for (const g of data.grades) (bySub[g.subject] ||= []).push(g);
+  const subs = Object.keys(bySub).filter(k => SUBJECTS[k]).sort((a, b) => SUBJECTS[a].name.localeCompare(SUBJECTS[b].name));
+  const avgs = subs.map(k => avgOf(bySub[k]));
+  const total = avgs.length ? avgs.reduce((a, b) => a + b, 0) / avgs.length : null;
+  view.innerHTML = `${planNav('noten')}
+    ${total !== null ? `<div class="card center" style="margin-top:12px"><div class="muted small">Gesamtschnitt aller Fächer</div><div class="avg-big">${fmtAvg(total)}</div></div>` : ''}
+    <div class="row-between"><h3>Fächer</h3><button class="btn small primary" data-act="gradeAdd">＋ Note</button></div>
+    ${subs.length ? subs.map((k, i) => { const s = SUBJECTS[k], a = avgs[i], gs = bySub[k].sort((x, y) => (y.date || '').localeCompare(x.date || ''));
+      return `<div class="card grade-card" style="--c:${s.color}"><div class="row-between" style="margin:0"><b>${s.icon} ${esc(s.name)}</b><span class="avg">Ø ${fmtAvg(a)} <span class="muted small">≈ ${NOTE_NAMEN[Math.min(5, Math.max(1, Math.round(a)))]}</span></span></div>
+        <div class="chips-row" style="margin-top:8px">${gs.map(g => `<button class="grade-chip n${g.grade}" data-act="gradeEdit" data-id="${g.id}" title="${esc(GRADE_KINDS[g.kind]?.[0] || '')}">${g.grade}<small>${esc((GRADE_KINDS[g.kind]?.[0] || '').slice(0, 10))}</small></button>`).join('')}</div></div>`; }).join('')
+      : '<div class="empty"><div class="big">🎓</div><p>Noch keine Noten eingetragen.</p></div>'}
+    <p class="muted small">Gewichtung: Schularbeit ×2, Hausübung ×0,5, alles andere ×1 – beim Eintragen änderbar. Der Schnitt ist nur ein Richtwert: Die Zeugnisnote legt die Lehrkraft fest, und dabei zählt mehr als der Durchschnitt.</p>`;
+}
+A.gradeAdd = el => gradeEditor(null, el.dataset.subject ? { subject: el.dataset.subject, kind: el.dataset.kind || 'sa', date: el.dataset.date } : null);
+A.gradeEdit = el => gradeEditor(data.grades.find(g => g.id === el.dataset.id));
+A.gradeFromExam = el => { const e = examById(el.dataset.id); if (e) gradeEditor(null, { subject: e.subject, kind: e.type === 'test' ? 'test' : 'sa', date: e.date, note: examTitle(e), examId: e.id }); };
+function gradeEditor(g, preset) {
+  const keys = [...new Set([...activeKeys(), ...(g ? [g.subject] : []), ...(preset ? [preset.subject] : [])])];
+  const v = g || { subject: preset?.subject || keys[0], kind: preset?.kind || 'sa', grade: 2, date: preset?.date || todayStr(), note: preset?.note || '' };
+  modal(`<h2>${g ? 'Note bearbeiten' : 'Note eintragen'}</h2><form id="f">
+    <div class="field"><label>Fach</label><select class="input" name="subject">${keys.map(k => `<option value="${k}" ${v.subject === k ? 'selected' : ''}>${SUBJECTS[k].icon} ${esc(SUBJECTS[k].name)}</option>`).join('')}</select></div>
+    <div class="field"><label>Note</label><div class="pick">${[1, 2, 3, 4, 5].map(n => `<label><input type="radio" name="grade" value="${n}" ${v.grade === n ? 'checked' : ''}><span class="grade-pick n${n}">${n}</span></label>`).join('')}</div></div>
+    <div class="row" style="gap:10px;align-items:flex-start">
+      <div class="field" style="flex:1"><label>Art</label><select class="input" name="kind">${Object.entries(GRADE_KINDS).map(([k, [l]]) => `<option value="${k}" ${v.kind === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="field" style="flex:1"><label>Datum</label><input class="input" type="date" name="date" value="${v.date}"></div></div>
+    <div class="field"><label>Gewichtung</label><select class="input" name="weight">${[0.5, 1, 2, 3].map(w => `<option value="${w}" ${(v.weight ?? GRADE_KINDS[v.kind][1]) === w ? 'selected' : ''}>×${String(w).replace('.', ',')}</option>`).join('')}</select></div>
+    <div class="field"><label>Notiz (optional)</label><input class="input" name="note" value="${esc(v.note || '')}" maxlength="60"></div>
+    <div class="row">${g ? '<button type="button" class="btn danger" data-act="gradeDelete">Löschen</button><span style="flex:1"></span>' : ''}<button type="button" class="btn ghost" data-close>Abbrechen</button><button class="btn primary">Speichern</button></div></form>`,
+  (m, close) => {
+    m.dataset.id = g?.id || '';
+    const f = $('#f', m);
+    f.kind.addEventListener('change', () => { f.weight.value = String(GRADE_KINDS[f.kind.value][1]); });
+    f.addEventListener('submit', e => {
+      e.preventDefault();
+      const fd = new FormData(f), x = { subject: fd.get('subject'), grade: +fd.get('grade'), kind: fd.get('kind'), date: fd.get('date'), weight: +fd.get('weight'), note: fd.get('note').trim(), examId: g?.examId || preset?.examId || null, upd: Date.now() };
+      if (g) Object.assign(g, x); else data.grades.push({ id: uid(), ...x });
+      save(); close(); toast('Note gespeichert', 1200);
+      location.hash === '#/noten' ? renderGrades() : go('#/noten');
+    });
+  });
+}
+A.gradeDelete = el => {
+  const m = el.closest('.modal'), id = m.dataset.id;
+  if (!confirm('Diese Note löschen?')) return;
+  markDeleted(id); data.grades = data.grades.filter(g => g.id !== id); save();
+  m.parentElement.remove(); renderGrades();
+};
+
+/* ========== Stundenplan ========== */
+const TT_DAYS = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag'];
+const timetable = () => data.timetable?.days || {};
+function renderTimetable() {
+  setHeader('Stundenplan');
+  const tt = timetable(), keys = activeKeys();
+  view.innerHTML = `${planNav('stundenplan')}
+    <p class="muted small" style="margin-top:12px">Trag deine Fächer ein – dann schlägt dir die Startseite jeden Tag vor, was du für morgen wiederholen solltest.</p>
+    ${TT_DAYS.map((name, i) => { const d = i + 1, list = tt[d] || [];
+      return `<div class="card tt-day"><b>${name}</b><div class="chips-row" style="margin-top:8px">${list.map((k, j) => SUBJECTS[k] ? `<button class="tchip tt-chip" data-act="ttRemove" data-d="${d}" data-j="${j}" style="--c:${SUBJECTS[k].color}">${SUBJECTS[k].icon} ${esc(SUBJECTS[k].name)} <span class="muted">✕</span></button>` : '').join('')}
+        <select class="tt-add" data-d="${d}"><option value="">＋ Fach</option>${keys.map(k => `<option value="${k}">${SUBJECTS[k].icon} ${esc(SUBJECTS[k].name)}</option>`).join('')}</select></div></div>`; }).join('')}`;
+  document.querySelectorAll('.tt-add').forEach(sel => sel.addEventListener('change', () => {
+    if (!sel.value) return;
+    const d = sel.dataset.d, days = { ...timetable() };
+    days[d] = [...(days[d] || []), sel.value];
+    data.timetable = { days, upd: Date.now() }; save(); renderTimetable();
+  }));
+}
+A.ttRemove = el => {
+  const d = el.dataset.d, j = +el.dataset.j, days = { ...timetable() };
+  days[d] = (days[d] || []).filter((_, i) => i !== j);
+  data.timetable = { days, upd: Date.now() }; save(); renderTimetable();
+};
+// Nächster Schultag (morgen; am Freitag/Samstag → Montag)
+function nextSchoolDay() {
+  let d = addDays(todayStr(), 1);
+  while ([0, 6].includes(new Date(d + 'T12:00').getDay())) d = addDays(d, 1);
+  const wd = new Date(d + 'T12:00').getDay();
+  return { date: d, wd, subjects: [...new Set(timetable()[wd] || [])].filter(k => SUBJECTS[k]) };
+}
+function homeTomorrowHTML() {
+  if (!data.timetable) return '';
+  const n = nextSchoolDay();
+  if (!n.subjects.length) return '';
+  const label = n.date === addDays(todayStr(), 1) ? 'Morgen' : TT_DAYS[n.wd - 1];
+  return `<div class="card tomorrow"><b>🗓️ ${label}: ${n.subjects.map(k => esc(SUBJECTS[k].name)).join(' · ')}</b>
+    <p class="muted small" style="margin:4px 0 8px">Kurz wiederholen, dann bist du vorbereitet:</p>
+    <div class="chips-row">${n.subjects.map(k => { const due = cardsOfSubject(k).filter(isReview).length, has = cardsOfSubject(k).length;
+      const href = k === 'mathe' && !has ? '#/fach/mathe' : due ? `#/lernen/fach:${k}` : `#/lernen/fach:${k}/frei`;
+      return `<a class="tchip go-chip" href="${href}" style="--c:${SUBJECTS[k].color}">${SUBJECTS[k].icon} ${esc(SUBJECTS[k].name)}${due ? ` · ${due}` : ''}</a>`; }).join('')}</div></div>`;
+}
+
+/* ========== Wochenbericht ========== */
+function reportText() {
+  const t = todayStr(), days = Array.from({ length: 7 }, (_, i) => addDays(t, i - 6)), s = sumDays(days);
+  const name = data.settings.name || 'Lernbox';
+  const subs = Object.entries(s.s).filter(([k, v]) => SUBJECTS[k] && v.a).sort((a, b) => b[1].a - a[1].a);
+  const weak = subs.filter(([, v]) => v.a >= 10).sort((a, b) => a[1].c / a[1].a - b[1].c / b[1].a)[0];
+  const strong = subs.filter(([, v]) => v.a >= 10).sort((a, b) => b[1].c / b[1].a - a[1].c / a[1].a)[0];
+  const ch = challengeStatus(weekKey()).filter(c => c.done).length;
+  const exams = upcomingExams().slice(0, 3).map(e => { const p = computePlan(e); return `• ${examTitle(e)} am ${fmtDay(e.date)} (${countdown(p.daysLeft)}) – ${p.cards.length ? pct(p.learned, p.cards.length) + ' % gut gelernt' : 'Mathe-Übungen'}`; });
+  const tests = (data.tests || []).filter(x => x.date >= days[0]).map(x => `• Probe-Schularbeit ${x.title}: ${x.note} (${NOTE_NAMEN[x.note]}, ${x.pct} %)`);
+  const openTodos = data.todos.filter(x => !x.done).length;
+  const lines = [
+    `📊 Wochenbericht – ${name} (${fmtDay(days[0])} bis ${fmtDay(t)})`, '',
+    `⏱️ Lernzeit: ${s.t ? fmtTime(s.t) : 'unter 1 Min.'} an ${plural(s.active, 'Tag', 'Tagen')}`,
+    `💬 ${s.a} Antworten${s.aKnown ? `, ${pct(s.c, s.aKnown)} % richtig` : ''}`,
+    `🔥 Streak: ${plural(currentStreak(), 'Tag', 'Tage')} · Level ${levelInfo(totalXP()).level}`,
+    `🏅 Wochen-Challenges: ${ch}/3 geschafft`,
+  ];
+  if (subs.length) lines.push('', 'Fächer:', ...subs.map(([k, v]) => `• ${SUBJECTS[k].name}: ${v.a} Antworten, ${pct(v.c, v.a)} % richtig`));
+  if (strong && weak && strong[0] !== weak[0]) lines.push('', `💪 Stärkstes Fach: ${SUBJECTS[strong[0]].name} · 🎯 Mehr üben: ${SUBJECTS[weak[0]].name}`);
+  if (tests.length) lines.push('', ...tests);
+  if (exams.length) lines.push('', 'Kommende Schularbeiten:', ...exams);
+  if (openTodos) lines.push('', `📝 Offene Hausübungen/Termine: ${openTodos}`);
+  return lines.join('\n');
+}
+function renderReport() {
+  setHeader('Wochenbericht', '#/erfolge');
+  const text = reportText();
+  view.innerHTML = `<div class="card report">${esc(text).replace(/\n/g, '<br>')}</div>
+    <div class="stack" style="margin-top:14px"><button class="btn primary" data-act="reportShare">📤 Teilen (z. B. per WhatsApp)</button><button class="btn" data-act="reportCopy">📋 Text kopieren</button></div>
+    <p class="muted small">Der Bericht wird nur geteilt, wenn du auf „Teilen“ tippst – die App schickt nichts von selbst.</p>`;
+}
+A.reportShare = async () => {
+  const text = reportText();
+  if (navigator.share) { try { await navigator.share({ title: 'Lernbox – Wochenbericht', text }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  A.reportCopy();
+};
+A.reportCopy = async () => {
+  try { await navigator.clipboard.writeText(reportText()); toast('📋 Kopiert – jetzt einfügen, wo du willst'); }
+  catch { toast('Kopieren hat nicht geklappt – markiere den Text und kopiere ihn von Hand.'); }
+};
+
+
+/* ========== Kleine Bausteine für Startseite, Fächer und Statistik ========== */
+function homeTodosHTML() {
+  const t = todayStr(), soon = data.todos.filter(x => !x.done && x.due && x.due <= addDays(t, 1));
+  if (!soon.length) return '';
+  const late = soon.filter(x => x.due < t).length;
+  return `<a class="plan-banner" href="#/aufgaben" style="--c:${late ? '#e5484d' : '#f59e0b'}"><div><b>📝 ${plural(soon.length, 'Aufgabe', 'Aufgaben')} bis morgen${late ? ` · ${late} überfällig` : ''}</b>
+    <div class="muted small">${soon.slice(0, 3).map(x => esc(x.title)).join(' · ')}</div></div><b class="go">→</b></a>`;
+}
+function errorBtnHTML() {
+  const n = data.cards.filter(isErrorCard).length;
+  return n ? `<a class="pet-card err" href="#/fehler"><span class="pet-emoji">🔁</span><div><b>Fehler üben</b><div class="muted small">${plural(n, 'Karte', 'Karten')} warten</div></div><b class="go">→</b></a>`
+    : `<a class="pet-card err" href="#/zeitstrahl"><span class="pet-emoji">⏳</span><div><b>Zeitstrahl</b><div class="muted small">Geschichte als Spiel</div></div><b class="go">→</b></a>`;
+}
+function subjectExtrasHTML(k) {
+  const items = [];
+  if (cardsOfSubject(k).length || k === 'mathe') items.push(`<a class="action" href="#/probe/fach:${k}">📝 Probe-Schularbeit<small>mit Zeitlimit & Note</small></a>`);
+  if (k === 'franz' || k === 'latein') items.push(`<a class="action" href="#/verben/${k}">🔤 Verben konjugieren<small>${k === 'franz' ? 'Présent, Passé composé …' : 'Präsens, Perfekt, Passiv …'}</small></a>`);
+  if (k === 'geschichte') items.push(`<a class="action" href="#/zeitstrahl">⏳ Zeitstrahl-Spiel<small>Ereignisse ordnen</small></a>`);
+  if (cardsOfSubject(k).some(isErrorCard)) items.push(`<a class="action" href="#/lernen/fehler:${k}">🔁 Fehler üben<small>${plural(cardsOfSubject(k).filter(isErrorCard).length, 'Karte', 'Karten')}</small></a>`);
+  return items.length ? `<h3 class="section-title">Mehr üben</h3><div class="actions-grid" style="margin-top:0">${items.join('')}</div>` : '';
+}
+function testsHTML() {
+  const list = (data.tests || []).slice().sort((a, b) => (b.date + b.upd).localeCompare(a.date + a.upd)).slice(0, 8);
+  if (!list.length) return '';
+  return `<h3 class="section-title">Probe-Schularbeiten</h3><div class="list">${list.map(t => `<div class="li"><span><b>${SUBJECTS[t.subject]?.icon || ''} ${esc(t.title)}</b><span class="muted small" style="display:block">${fmtDay(t.date)} · ${t.right}/${t.total} richtig (${t.pct} %)</span></span><span class="grade-chip n${t.note}">${t.note}</span></div>`).join('')}</div>`;
+}
+
 /* ---------- Statistik ---------- */
 let statRange = 7; // 7, 30 oder 0 (= gesamt)
 const WD = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
@@ -1352,7 +1963,8 @@ function sumDays(days) {
 
 function renderAchievements() {
   setHeader('Statistik');
-  const st = data.stats, lv = levelInfo(st.xp), streak = currentStreak();
+  const st = data.stats, lv = levelInfo(totalXP()), streak = currentStreak();
+  checkChallengeRewards();
   const days = rangeDays(statRange), sum = sumDays(days);
   const prev = statRange ? sumDays(rangeDays(statRange * 2).slice(0, statRange)) : null;
   const trend = prev && prev.a ? Math.round((sum.a - prev.a) / prev.a * 100) : null;
@@ -1361,7 +1973,7 @@ function renderAchievements() {
 
   view.innerHTML = `
     <div class="card level-card"><div class="level-num">${lv.level}</div><div style="flex:1">
-      <h2 style="margin:0">Level ${lv.level}</h2><div class="muted small">${st.xp} XP · noch ${lv.to - st.xp} XP bis Level ${lv.level + 1} · 🔥 ${plural(streak, 'Tag', 'Tage')} (Rekord ${st.bestStreak})</div>
+      <h2 style="margin:0">Level ${lv.level}</h2><div class="muted small">${totalXP()} XP · noch ${lv.to - totalXP()} XP bis Level ${lv.level + 1} · 🔥 ${plural(streak, 'Tag', 'Tage')} (Rekord ${st.bestStreak})</div>
       <div class="bar" style="height:10px"><i style="width:${Math.round(lv.progress * 100)}%;background:linear-gradient(90deg,#f59e0b,#ef4444)"></i></div></div></div>
 
     <div class="segmented" style="margin-top:16px">${[[7, '7 Tage'], [30, '30 Tage'], [0, 'Gesamt']].map(([v, l]) =>
@@ -1388,10 +2000,13 @@ function renderAchievements() {
     <h3 class="section-title">Wiederholungen in den nächsten 7 Tagen</h3>
     <div class="card">${forecastHTML()}</div>
 
+    <h3 class="section-title">Diese Woche</h3>${challengesHTML(false)}
+    ${testsHTML()}
     ${hardCardsHTML()}
     ${examReadyHTML()}
     ${mathStatsHTML()}
 
+    <div class="stack" style="margin-top:18px"><a class="btn" href="#/bericht">📤 Wochenbericht teilen</a><a class="btn" href="#/fehler">🔁 Fehlertraining</a></div>
     <h3 class="section-title">Abzeichen (${Object.keys(data.badges).length}/${BADGES.length})</h3>
     <div class="badges">${BADGES.map(b => `<div class="badge ${data.badges[b.id] ? '' : 'locked'}"><div class="i">${b.icon}</div><b>${b.name}</b><span>${b.desc}</span></div>`).join('')}</div>`;
 }
@@ -1537,6 +2152,8 @@ function renderSettings() {
       <div><span>Karten insgesamt</span><b>${data.cards.length}</b></div>
       <div><span>Stapel</span><b>${data.decks.length}</b></div>
       <label class="li check"><span>✏️ Stift-Modus für Mathe<br><span class="muted small">Rechenblatt zum Schreiben + Antwort per Handschrift</span></span><input type="checkbox" id="setPen" ${penMode() ? 'checked' : ''}></label>
+      <a class="li" href="#/haustier"><span>🐉 Lern-Haustier</span><span class="muted">›</span></a>
+      <a class="li" href="#/bericht"><span>📤 Wochenbericht</span><span class="muted">›</span></a>
       <a class="li" href="#/abgleich"><span>🔄 Geräte abgleichen</span><span class="muted">iPad ↔ Handy ›</span></a>
       ${canSpeak() ? `<label class="li check"><span>🔊 Vokabeln automatisch vorlesen<br><span class="muted small">Beim Lernen, im Quiz und beim Schreiben</span></span><input type="checkbox" id="setSpeak" ${data.settings.autoSpeak ? 'checked' : ''}></label>` : ''}
       <a class="li" href="#/faecher"><span>📚 Fächer verwalten</span><span class="muted">${activeKeys().length} aktiv ›</span></a>

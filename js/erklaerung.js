@@ -5,6 +5,14 @@ const F = (z, n) => `<span class="frac"><span>${z}</span><span>${n}</span></span
 const ex = lines => `<div class="ex-box">${lines.map(l => `<div>${l}</div>`).join('')}</div>`;
 
 export const EXPLAIN = {
+  textaufgabe: {
+    title: 'Textaufgaben lösen',
+    rule: `<ol><li><b>Genau lesen</b> – am besten zweimal.</li><li><b>Gegeben / gesucht</b> herausschreiben (mit Einheiten!).</li>
+      <li>Passende <b>Formel oder Gleichung</b> aufstellen – oft hilft eine Skizze.</li><li><b>Ausrechnen</b> und prüfen: Ist das Ergebnis sinnvoll?</li>
+      <li>Einen <b>Antwortsatz</b> formulieren.</li></ol>`,
+    example: ex(['Tarif: 8 € Grundgebühr + 2 € pro GB, 5 GB verbraucht', 'Gegeben: G = 8, p = 2, x = 5 · Gesucht: Kosten K', 'K = 8 + 2 · 5 = <b>18 €</b>', 'Antwort: Der Monat kostet 18 €.']),
+    mistakes: ['Einheiten vergessen oder vermischen (Minuten und Stunden!)', 'Das Falsche ausrechnen – lies die Frage am Ende nochmal'],
+  },
   'gleichung-lin': {
     title: 'Lineare Gleichungen lösen',
     rule: `<p>Ziel: <b>x steht allein</b> auf einer Seite. Die Gleichung bleibt richtig, solange du auf <b>beiden Seiten dasselbe</b> machst.</p>
@@ -220,6 +228,7 @@ export function explainKey(topicId, t) {
       : p.includes('Vektor AB') ? 'vektor-ab' : p.includes('Winkel') ? 'vektor-winkel' : 'vektor-linear';
     case 'binaer': return p.includes('Binärsystem') ? 'dez-binaer' : 'binaer-dez';
     case 'teiler': return q.startsWith('ggT') ? 'ggt' : 'kgv';
+    case 'text': return 'textaufgabe';
     default: return null;
   }
 }
