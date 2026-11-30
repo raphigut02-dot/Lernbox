@@ -603,6 +603,7 @@ function startMath(topicId, from) {
 function nextMathTask() {
   S.task = S.topic.gen();
   S.task.topicId = S.task.topicId || S.topic.id;
+  S.helped = false;
   S.checked = false;
   renderMathTask();
 }
@@ -636,6 +637,7 @@ function renderMathTask() {
 A.mathExplain = () => {
   const t = S.task, e = EXPLAIN[explainKey(t.topicId, t)];
   if (!e) return;
+  if (!S.checked) S.helped = true; // vor dem Antworten geöffnet → „mit Erklärung“
   const canTip = !S.checked && t.steps.length > 1;
   modal(`<h2>💡 ${e.title}</h2>
     <div class="explain">${e.rule}
@@ -674,10 +676,10 @@ A.mathRate = el => {
   S.checked = true;
   const fb = $('#mfb .feedback');
   fb.classList.replace('neutral', ok ? 'ok' : 'bad');
-  fb.querySelector('p').textContent = ok ? '✓ Super, richtig gerechnet!' : '✗ Schau dir den Lösungsweg nochmal an.';
+  fb.querySelector('p').textContent = ok ? (S.helped ? '✓ Richtig – mit Erklärung 💡' : '✓ Super, richtig gerechnet!') : '✗ Schau dir den Lösungsweg nochmal an.';
   $('#mbtn').innerHTML = `<span></span><button class="btn primary">${S.n + 1 < S.total ? 'Nächste Aufgabe →' : 'Ergebnis'}</button>`;
-  if (ok) S.right++;
-  const ev = recordAnswer(ok, 'mathe', 'math');
+  if (ok) { S.right++; if (S.helped) S.rightHelped = (S.rightHelped || 0) + 1; }
+  const ev = recordAnswer(ok, 'mathe', 'math', { helped: S.helped, topic: S.task.topicId });
   S.xp += ev.xp; handleEvents(ev);
 };
 const mathSolution = t => t.inputs.map(inp => `${inp.label} ${inp.show || String(inp.answer).replace('.', ',').replace('-', '−')}${inp.unit ? ' ' + inp.unit : ''}`).join(', ');
@@ -699,11 +701,11 @@ function mathCheck(skip) {
   const ok = results.every(Boolean);
   inputs.forEach((el, i) => { el.readOnly = true; el.classList.add(results[i] ? 'right' : 'wrong'); });
   const sol = mathSolution(t);
-  $('#mfb').innerHTML = `<div class="feedback ${ok ? 'ok' : 'bad'}">${ok ? '✓ Richtig!' : `✗ Lösung: ${sol}`}
+  $('#mfb').innerHTML = `<div class="feedback ${ok ? 'ok' : 'bad'}">${ok ? (S.helped ? '✓ Richtig – mit Erklärung 💡' : '✓ Richtig!') : `✗ Lösung: ${sol}`}
     <ol class="steps">${t.steps.map(s => `<li>${s}</li>`).join('')}</ol></div>`;
   $('#mbtn').innerHTML = `<span></span><button class="btn primary">${S.n + 1 < S.total ? 'Nächste Aufgabe →' : 'Ergebnis'}</button>`;
-  if (ok) S.right++;
-  const ev = recordAnswer(ok, 'mathe', 'math');
+  if (ok) { S.right++; if (S.helped) S.rightHelped = (S.rightHelped || 0) + 1; }
+  const ev = recordAnswer(ok, 'mathe', 'math', { helped: S.helped, topic: S.task.topicId });
   S.xp += ev.xp; handleEvents(ev);
 }
 A.mathSkip = () => mathCheck(true);
@@ -712,8 +714,10 @@ function mathNext() {
   if (S.n < S.total) return nextMathTask();
   S.pad?.destroy(); S.pad = null;
   logMathSession(S.topic.id); save();
-  renderEnd(S.right >= 9 ? '🏆' : S.right >= 6 ? '💪' : '🌱', `${S.right} von ${S.total} richtig`,
-    [S.right >= 9 ? 'Du hast das Thema voll im Griff!' : 'Übung macht die Meisterin – nochmal?'], S.back);
+  const helped = S.rightHelped || 0, solo = S.right - helped;
+  renderEnd(solo >= 9 ? '🏆' : S.right >= 6 ? '💪' : '🌱', `${S.right} von ${S.total} richtig`,
+    [helped ? `✅ ${solo} selbstständig · 💡 ${helped} mit Erklärung` : 'Alles ohne Hilfe gelöst – stark!',
+      solo >= 9 ? 'Du hast das Thema voll im Griff!' : helped ? 'Versuch es beim nächsten Mal zuerst ohne Erklärung.' : 'Übung macht die Meisterin – nochmal?'].filter(Boolean), S.back);
 }
 
 /* ---------- Import aus Foto / Text ---------- */
@@ -1095,6 +1099,18 @@ A.customSubject = () => {
 };
 
 /* ---------- Erfolge ---------- */
+function mathStatsHTML() {
+  const rows = TOPICS.map(t => [t, data.mathStats[t.id]]).filter(([, m]) => m && (m.solo + m.help + m.wrong));
+  if (!rows.length) return '';
+  const sum = rows.reduce((a, [, m]) => ({ solo: a.solo + m.solo, help: a.help + m.help, wrong: a.wrong + m.wrong }), { solo: 0, help: 0, wrong: 0 });
+  const bar = m => { const n = m.solo + m.help + m.wrong; const w = x => (x / n * 100).toFixed(1) + '%';
+    return `<div class="mbar"><i class="solo" style="width:${w(m.solo)}"></i><i class="help" style="width:${w(m.help)}"></i><i class="wrong" style="width:${w(m.wrong)}"></i></div>`; };
+  return `<h3 class="section-title">Mathe</h3>
+    <div class="stats-row"><div class="stat"><b>✅ ${sum.solo}</b><span>selbstständig</span></div><div class="stat"><b>💡 ${sum.help}</b><span>mit Erklärung</span></div><div class="stat"><b>❌ ${sum.wrong}</b><span>falsch</span></div></div>
+    <div class="card" style="margin-top:10px">${rows.map(([t, m]) => `<div class="mrow"><div class="mhead"><span>${t.icon} ${t.name.replace('\u00ad', '')}</span>
+      <span class="muted small">✅ ${m.solo} · 💡 ${m.help} · ❌ ${m.wrong}</span></div>${bar(m)}</div>`).join('')}
+      <p class="muted small" style="margin:10px 0 0">Grün = selbstständig gelöst, gelb = mit Erklärung gelöst, rot = falsch. Viel Gelb oder Rot zeigt, welches Thema noch Übung braucht.</p></div>`;
+}
 function renderAchievements() {
   setHeader('Erfolge');
   const st = data.stats, lv = levelInfo(st.xp), streak = currentStreak();
@@ -1110,6 +1126,7 @@ function renderAchievements() {
       <div class="stat"><b>🔥 ${streak}</b><span>Streak (Rekord ${st.bestStreak})</span></div>
       <div class="stat"><b>${st.totalCorrect}</b><span>richtige Antworten</span></div>
       <div class="stat"><b>${acc} %</b><span>Trefferquote</span></div></div>
+    ${mathStatsHTML()}
     <h3 class="section-title">Letzte 14 Tage</h3>
     <div class="card"><div class="week">${days.map(d => {
       const n = st.days[d] || 0, dt = new Date(d + 'T12:00');

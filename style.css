@@ -377,3 +377,13 @@ input[type=date].input { min-height: 52px; }
 .explain .formula { font-size: 19px; font-weight: 700; text-align: center; padding: 8px; background: var(--card); border-radius: 12px; }
 .ex-box { background: var(--card); border-radius: 14px; padding: 12px 14px; box-shadow: var(--shadow); font-size: 17px; line-height: 1.9; border-left: 4px solid var(--accent); }
 .mistakes li::marker { content: '⚠️ '; }
+
+/* Mathe-Statistik */
+.mrow { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.mrow:last-of-type { border-bottom: 0; }
+.mhead { display: flex; justify-content: space-between; gap: 10px; font-size: 15px; font-weight: 600; flex-wrap: wrap; }
+.mbar { display: flex; height: 10px; border-radius: 99px; overflow: hidden; background: var(--card-2); margin-top: 6px; }
+.mbar i { display: block; height: 100%; }
+.mbar .solo { background: #16a34a; }
+.mbar .help { background: #f59e0b; }
+.mbar .wrong { background: #e5484d; }

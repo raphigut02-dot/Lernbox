@@ -9,10 +9,11 @@ function defaults() {
     customSubjects: [],
     mathLog: {},
     planDone: {},
+    mathStats: {},
     cards: [],
     stats: {
       xp: 0, streak: 0, bestStreak: 0, lastGoalDay: null, days: {}, subjects: {},
-      totalAnswers: 0, totalCorrect: 0, mathCorrect: 0, quizPerfect: 0, photoImports: 0,
+      totalAnswers: 0, totalCorrect: 0, mathCorrect: 0, mathHelped: 0, mathAnswers: 0, quizPerfect: 0, photoImports: 0,
     },
     badges: {},
     settings: { name: '', goal: 20, hideInstallHint: false, lastBackup: null },
@@ -21,7 +22,7 @@ function defaults() {
 
 function merge(base, loaded) {
   const out = { ...base, ...loaded };
-  for (const k of ['stats', 'settings', 'badges', 'mathLog', 'planDone']) out[k] = { ...base[k], ...(loaded[k] || {}) };
+  for (const k of ['stats', 'settings', 'badges', 'mathLog', 'planDone', 'mathStats']) out[k] = { ...base[k], ...(loaded[k] || {}) };
   out.decks = Array.isArray(loaded.decks) ? loaded.decks : [];
   out.cards = Array.isArray(loaded.cards) ? loaded.cards : [];
   out.exams = Array.isArray(loaded.exams) ? loaded.exams : [];
@@ -93,10 +94,19 @@ export function checkBadges() {
 }
 
 // Jede beantwortete Frage geht hier durch: XP, Tagesziel, Streak, Abzeichen.
-export function recordAnswer(ok, subject, kind = 'card') {
+export function recordAnswer(ok, subject, kind = 'card', { helped = false, topic = null } = {}) {
   const st = data.stats, t = todayStr();
   const before = levelInfo(st.xp).level;
-  const xp = ok ? (kind === 'math' ? 15 : 10) : 2;
+  // Mathe: selbstständig 15 XP, mit Erklärung 10 XP
+  const xp = ok ? (kind === 'math' ? (helped ? 10 : 15) : 10) : 2;
+  if (kind === 'math') {
+    st.mathAnswers++;
+    if (ok && helped) st.mathHelped++;
+    if (topic) {
+      const m = data.mathStats[topic] = data.mathStats[topic] || { solo: 0, help: 0, wrong: 0 };
+      if (!ok) m.wrong++; else if (helped) m.help++; else m.solo++;
+    }
+  }
   st.xp += xp;
   st.totalAnswers++;
   if (ok) { st.totalCorrect++; if (kind === 'math') st.mathCorrect++; }
