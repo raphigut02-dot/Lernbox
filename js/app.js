@@ -1,0 +1,1171 @@
+import { data, save, uid, todayStr, addDays, recordAnswer, levelInfo, BADGES, currentStreak, exportJSON, importJSON, resetAll, checkBadges } from './store.js';
+import { isDue, applyAnswer, newCard, MAX_BOX } from './srs.js';
+import { TOPICS, checkNumber } from './mathgen.js';
+import { createPad } from './pad.js';
+import { recognizeImage, parseVocab, splitSentences, tokenize, wordCore, suggestClozes } from './ocr.js';
+import { LEHRPLAN, LEHRPLAN_QUELLE } from './lehrplan.js';
+import { CATALOG, DEFAULT_SUBJECTS, LEHRPLAN_EXTRA } from './faecher.js';
+import { EXAM_TYPES, computePlan, upcomingExams, pastExams, examById, examCards, capDueForExams, logMathSession, fmtDay, LEARNED_BOX } from './plan.js';
+
+// Alle bekannten Fächer: Katalog (mit Lehrplan) + selbst angelegte Fächer
+export const SUBJECTS = {};
+function refreshSubjects() {
+  for (const k of Object.keys(SUBJECTS)) delete SUBJECTS[k];
+  Object.assign(SUBJECTS, CATALOG);
+  for (const c of data.customSubjects || []) SUBJECTS[c.key] = c;
+}
+refreshSubjects();
+// Fächer, die auf der Startseite angezeigt werden
+const activeKeys = () => (data.settings.subjects || DEFAULT_SUBJECTS).filter(k => SUBJECTS[k]);
+const setActive = keys => { data.settings.subjects = keys; save(); };
+const LP = { ...LEHRPLAN, ...LEHRPLAN_EXTRA };
+const PRIMARY = '#5b5bd6';
+
+/* ---------- Hilfsfunktionen ---------- */
+const $ = (s, r = document) => r.querySelector(s);
+const view = $('#view');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = s => esc(s).replace(/\n/g, '<br>');
+const shuffle = a => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const deckById = id => data.decks.find(d => d.id === id);
+const cardById = id => data.cards.find(c => c.id === id);
+const cardsOfDeck = id => data.cards.filter(c => c.deckId === id);
+const cardsOfSubject = k => { const ids = new Set(data.decks.filter(d => d.subject === k).map(d => d.id)); return data.cards.filter(c => ids.has(c.deckId)); };
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIPad = () => /iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const penMode = () => data.settings.penMode ?? isIPad();
+const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+// „dran“ = schon gelernte Karte, die wiederholt werden soll; nie gelernte Karten zählen als „neu“
+const isReview = c => c.seen && isDue(c);
+
+let S = null; // aktuelle Lern-Sitzung
+
+function setHeader(title, back, color) {
+  $('#title').textContent = title;
+  const b = $('#back');
+  b.hidden = !back;
+  if (back) b.href = back;
+  document.documentElement.style.setProperty('--accent', color || PRIMARY);
+  const st = currentStreak(), pill = $('#streakPill');
+  pill.textContent = `🔥 ${st}`;
+  pill.classList.toggle('off', !st);
+}
+const setFocus = on => document.body.classList.toggle('focus', on);
+const progressBar = p => `<div class="progress"><i style="width:${Math.round(p * 100)}%"></i></div>`;
+
+function toast(msg, ms = 2600) {
+  const t = document.createElement('div');
+  t.className = 'toast'; t.textContent = msg;
+  $('#toasts').appendChild(t);
+  setTimeout(() => t.remove(), ms);
+}
+
+function modal(html, onMount) {
+  const bg = document.createElement('div');
+  bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal" role="dialog">${html}</div>`;
+  document.body.appendChild(bg);
+  const close = () => bg.remove();
+  bg.addEventListener('click', e => { if (e.target === bg || e.target.closest('[data-close]')) close(); });
+  onMount?.(bg.firstElementChild, close);
+  const first = bg.querySelector('input, textarea');
+  if (first && window.innerWidth > 700) first.focus();
+  return close;
+}
+
+// Feiern: Tagesziel, Level-Aufstieg, Abzeichen (nacheinander)
+const celebrations = [];
+let celebrating = false;
+function celebrate(icon, title, text) { celebrations.push({ icon, title, text }); if (!celebrating) nextCelebration(); }
+function nextCelebration() {
+  const c = celebrations.shift();
+  if (!c) { celebrating = false; return; }
+  celebrating = true;
+  const el = document.createElement('div');
+  el.className = 'celebrate';
+  el.innerHTML = `<div><div class="big">${c.icon}</div><h2>${esc(c.title)}</h2><p>${esc(c.text)}</p></div>`;
+  document.body.appendChild(el);
+  const colors = ['#f59e0b', '#ef4444', '#8b5cf6', '#10b981', '#3b82f6', '#ec4899'];
+  for (let i = 0; i < 40; i++) {
+    const f = document.createElement('i');
+    f.className = 'confetti';
+    f.style.left = Math.random() * 100 + 'vw';
+    f.style.background = colors[i % colors.length];
+    f.style.animationDuration = 1.6 + Math.random() * 1.6 + 's';
+    f.style.animationDelay = Math.random() * 0.4 + 's';
+    document.body.appendChild(f);
+    setTimeout(() => f.remove(), 3800);
+  }
+  const done = () => { el.remove(); clearTimeout(timer); nextCelebration(); };
+  const timer = setTimeout(done, 3200);
+  el.addEventListener('click', done);
+}
+function handleEvents(ev) {
+  if (ev.goalReached) celebrate('🎯', 'Tagesziel geschafft!', `🔥 ${plural(currentStreak(), 'Tag', 'Tage')} in Folge`);
+  if (ev.levelUp) celebrate('⭐', `Level ${ev.levelUp}!`, 'Du wirst immer besser.');
+  for (const b of ev.badges) celebrate(b.icon, `Abzeichen: ${b.name}`, b.desc);
+  $('#streakPill').textContent = `🔥 ${currentStreak()}`;
+  $('#streakPill').classList.toggle('off', !currentStreak());
+}
+
+/* ---------- Navigation ---------- */
+function route() {
+  const parts = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
+  const [p0, p1, p2] = parts;
+  S?.pad?.destroy();
+  S = null;
+  setFocus(false);
+  const tab = !p0 ? 'start' : (p0 === 'fach' && p1 === 'mathe') || p0 === 'mathe' ? 'mathe' : p0;
+  document.querySelectorAll('.tabbar a').forEach(a => a.classList.toggle('active', a.dataset.tab === tab));
+  window.scrollTo(0, 0);
+  switch (p0) {
+    case 'fach': return renderSubject(p1);
+    case 'stapel': return renderDeck(p1);
+    case 'lernen': return startLearn(p1, p2 === 'frei');
+    case 'quiz': return startQuiz(p1);
+    case 'schreiben': return startWrite(p1);
+    case 'mathe': return startMath(p1, p2);
+    case 'plan': return p1 === 'neu' ? renderExamForm() : p1 === 'bearbeiten' ? renderExamForm(p2) : renderPlan();
+    case 'import': return startImport(p1);
+    case 'faecher': return renderSubjectManager();
+    case 'erfolge': return renderAchievements();
+    case 'einstellungen': return renderSettings();
+    default: return renderHome();
+  }
+}
+const go = h => { if (location.hash === h) route(); else location.hash = h; };
+
+// Klicks: alle Elemente mit data-act="…"
+const A = {};
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]');
+  if (!el || !A[el.dataset.act]) return;
+  e.preventDefault();
+  A[el.dataset.act](el, e);
+});
+
+/* ---------- Startseite ---------- */
+function greeting() {
+  const h = new Date().getHours();
+  return h < 5 ? 'Noch wach' : h < 11 ? 'Guten Morgen' : h < 17 ? 'Hallo' : h < 22 ? 'Guten Abend' : 'Noch wach';
+}
+
+function renderHome() {
+  setHeader('Lernbox');
+  const t = data.stats.days[todayStr()] || 0, goal = data.settings.goal;
+  const lv = levelInfo(data.stats.xp), streak = currentStreak();
+  const dueAll = data.cards.filter(isReview).length;
+  const name = data.settings.name;
+  const tiles = activeKeys().map(k => [k, SUBJECTS[k]]).map(([k, s]) => {
+    const cards = cardsOfSubject(k), due = cards.filter(isReview).length;
+    const meta = k === 'mathe' ? `${TOPICS.length} Übungsthemen${cards.length ? ' · ' + plural(cards.length, 'Karte', 'Karten') : ''}` : cards.length ? plural(cards.length, 'Karte', 'Karten') : 'Noch leer';
+    return `<a class="subject" href="#/fach/${k}" style="--c:${s.color}">
+      ${due ? `<span class="badge-due">${due}</span>` : ''}
+      <span class="ico">${s.icon}</span><span class="name">${esc(s.name)}</span><span class="meta">${meta}</span></a>`;
+  }).join('') + `<a class="subject add" href="#/faecher"><span class="ico">＋</span><span class="name">Fach hinzufügen</span><span class="meta">${Object.keys(CATALOG).length} Fächer mit Lehrplan</span></a>`;
+  const showHint = !isStandalone() && !data.settings.hideInstallHint;
+  view.innerHTML = `
+    <section class="hero">
+      <div class="hero-text">
+        <p class="hello">${greeting()}${name ? ', ' + esc(name) : ''}!</p>
+        <h2>${t >= goal ? 'Tagesziel geschafft 🎉' : t === 0 ? 'Bereit für heute?' : `Noch ${goal - t} bis zum Tagesziel`}</h2>
+        <div class="chips"><span class="chip">🔥 ${plural(streak, 'Tag', 'Tage')}</span><span class="chip">⭐ Level ${lv.level}</span><span class="chip">${data.stats.xp} XP</span></div>
+      </div>
+      <div class="ring" style="--p:${Math.min(1, t / goal)}"><span>${t}/${goal}</span></div>
+    </section>
+    ${data.decks.length ? homePlanHTML() : ''}
+    ${dueAll ? `<a class="due-banner" href="#/lernen/alle"><span>🃏 ${plural(dueAll, 'Karte ist', 'Karten sind')} heute dran</span><b>Lernen →</b></a>` : ''}
+    <h3 class="section-title">Fächer</h3>
+    <div class="subject-grid">${tiles}</div>
+    ${!data.decks.length ? `<div class="hint-box"><p>👋 <b>Neu hier?</b> Lade den Stoff der 5. Klasse nach dem österreichischen Lehrplan – fertige Lernkarten für deine Fächer. Weitere Fächer fügst du mit „＋ Fach hinzufügen“ dazu. Eigene Stapel kannst du jederzeit dazu anlegen.</p></div>
+      <div class="footer-actions"><button class="btn primary" data-act="loadLehrplanAll">📚 Stoff der 5. Klasse laden</button></div>` : ''}
+    ${showHint ? `<div class="hint-box"><p>📲 <b>Als App installieren:</b> ${isIOS() ? 'Tippe in Safari auf <b>Teilen</b> (□↑) und dann auf <b>„Zum Home-Bildschirm“</b>.' : 'Öffne das Browser-Menü und wähle <b>„App installieren“</b> bzw. <b>„Zum Startbildschirm hinzufügen“</b>.'}</p><button data-act="hideHint" aria-label="Ausblenden">✕</button></div>` : ''}
+  `;
+}
+A.hideHint = () => { data.settings.hideInstallHint = true; save(); renderHome(); };
+// Lehrplan-Stapel anlegen (jeden höchstens einmal)
+function addLehrplanDeck(subject, def) {
+  if (data.decks.some(d => d.lp === def.key)) return 0;
+  const d = { id: uid(), subject, name: def.name, type: def.type, dir: 'vor', lp: def.key, created: Date.now() };
+  data.decks.push(d);
+  for (const [f, b] of def.cards) data.cards.push(newCard(d.id, f, b, uid()));
+  return def.cards.length;
+}
+A.loadLehrplanAll = () => {
+  let n = 0;
+  for (const k of activeKeys()) for (const def of LP[k]?.decks || []) n += addLehrplanDeck(k, def);
+  save(); toast(`📚 ${n} Lernkarten geladen`); renderHome();
+};
+A.lpPick = el => {
+  const key = el.dataset.subject, lp = LP[key];
+  modal(`<h2>📚 Lehrplan-Stapel</h2><p class="muted small" style="margin-top:-6px">${esc(lp.info)}</p>
+    <form id="f"><div class="list" style="margin-bottom:14px">${lp.decks.map(d => {
+      const has = data.decks.some(x => x.lp === d.key);
+      return `<label class="li" style="cursor:pointer"><span>${esc(d.name)} <span class="muted small">· ${d.cards.length} Karten</span></span>
+        <input type="checkbox" name="d" value="${d.key}" ${has ? 'checked disabled' : 'checked'} style="width:22px;height:22px"></label>`;
+    }).join('')}</div>
+    <p class="muted small">Schon vorhandene Stapel sind ausgegraut und werden nicht doppelt angelegt.</p>
+    <div class="row"><button type="button" class="btn ghost" data-close>Abbrechen</button><button class="btn primary">Hinzufügen</button></div></form>`,
+  (m, close) => {
+    $('#f', m).addEventListener('submit', e => {
+      e.preventDefault();
+      const keys = [...m.querySelectorAll('input[name=d]:checked:not(:disabled)')].map(i => i.value);
+      let n = 0;
+      for (const def of lp.decks) if (keys.includes(def.key)) n += addLehrplanDeck(key, def);
+      save(); close();
+      toast(n ? `📚 ${n} Lernkarten hinzugefügt` : 'Nichts Neues hinzugefügt');
+      renderSubject(key);
+    });
+  });
+};
+
+/* ---------- Fach ---------- */
+function renderSubject(key) {
+  const s = SUBJECTS[key];
+  if (!s) return go('#/');
+  setHeader(s.name, '#/', s.color);
+  const decks = data.decks.filter(d => d.subject === key);
+  const due = cardsOfSubject(key).filter(isReview).length;
+  const deckHTML = decks.map(d => {
+    const cards = cardsOfDeck(d.id), dd = cards.filter(isReview).length;
+    const sure = cards.length ? cards.filter(c => c.box >= 4).length / cards.length : 0;
+    return `<a class="deck" href="#/stapel/${d.id}"><div class="info"><div class="name">${esc(d.name)}</div>
+      <div class="meta">${d.type === 'vokabel' ? 'Vokabeln' : 'Fragen & Begriffe'} · ${plural(cards.length, 'Karte', 'Karten')}</div>
+      <div class="bar"><i style="width:${Math.round(sure * 100)}%"></i></div></div>
+      ${dd ? `<span class="due">${dd}</span>` : '<span class="muted">›</span>'}</a>`;
+  }).join('');
+  const lp = LP[key], missing = lp ? lp.decks.filter(d => !data.decks.some(x => x.lp === d.key)).length : 0;
+  const topic = t => `<a class="topic" href="#/mathe/${t.id}"><span>${t.icon}</span>${t.name}</a>`;
+  view.innerHTML = `
+    ${lp ? `<details class="card lp-card"><summary><b>📚 Lehrplan 5. Klasse</b><span class="muted small">${missing ? missing + ' Stapel noch nicht geladen' : 'alle Stapel geladen ✓'}</span></summary>
+      <p class="muted small">${esc(lp.info)}</p>
+      <ul>${lp.punkte.map(([t, d]) => `<li><b>${esc(t)}:</b> ${esc(d)}</li>`).join('')}</ul>
+      <p class="muted small">Quelle: <a href="${LEHRPLAN_QUELLE}" target="_blank" rel="noopener">Lehrplan AHS im RIS</a></p>
+      ${missing ? `<button class="btn primary small" data-act="lpPick" data-subject="${key}">Lehrplan-Stapel hinzufügen</button>` : ''}</details>` : ''}
+    ${key === 'mathe' ? `<h3 class="section-title">Übungen zum Stoff der 5. Klasse</h3>
+      <div class="topic-grid">${TOPICS.filter(t => t.lp).map(topic).join('')}</div>
+      <h3 class="section-title">Wiederholung Unterstufe</h3>
+      <div class="topic-grid">${TOPICS.filter(t => !t.lp).map(topic).join('')}</div>
+      <h3 class="section-title">Lernkarten (Formeln, Begriffe)</h3>` : ''}
+    ${due ? `<a class="btn primary" style="width:100%;margin:8px 0 14px" href="#/lernen/fach:${key}">🃏 Alle fälligen lernen (${due})</a>` : ''}
+    ${decks.length ? `<div class="deck-list">${deckHTML}</div>` : `<div class="empty"><div class="big">${s.icon}</div><p>Noch keine Stapel in ${s.name}.<br>Ein Stapel ist z. B. eine Lektion oder ein Kapitel.</p></div>`}
+    <div class="footer-actions"><button class="btn primary" data-act="newDeck" data-subject="${key}">＋ Neuer Stapel</button></div>`;
+}
+
+A.newDeck = el => {
+  const key = el.dataset.subject, s = SUBJECTS[key];
+  modal(`<h2>Neuer Stapel in ${s.name}</h2>
+    <form id="f"><div class="field"><label>Name</label><input class="input" name="name" placeholder="${s.foreign ? 'z. B. Lektion 3' : 'z. B. Kapitel Zelle'}" required maxlength="60"></div>
+    <div class="field"><label>Art</label><select class="input" name="type">
+      <option value="vokabel" ${s.foreign ? 'selected' : ''}>Vokabeln (${s.foreign || 'Fremdwort'} ↔ Deutsch)</option>
+      <option value="frage" ${s.foreign ? '' : 'selected'}>Fragen & Begriffe</option></select></div>
+    <div class="row"><button type="button" class="btn ghost" data-close>Abbrechen</button><button class="btn primary">Anlegen</button></div></form>`,
+  (m, close) => {
+    $('#f', m).addEventListener('submit', e => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const d = { id: uid(), subject: key, name: fd.get('name').trim() || 'Neuer Stapel', type: fd.get('type'), dir: 'vor', created: Date.now() };
+      data.decks.push(d); save(); close(); go('#/stapel/' + d.id);
+    });
+  });
+};
+
+/* ---------- Stapel ---------- */
+function labels(d) {
+  const f = SUBJECTS[d.subject].foreign;
+  return d.type === 'vokabel' ? [f || 'Fremdwort', 'Deutsch'] : ['Frage / Begriff', 'Antwort'];
+}
+
+function renderDeck(id) {
+  const d = deckById(id);
+  if (!d) return go('#/');
+  const s = SUBJECTS[d.subject];
+  setHeader(d.name, '#/fach/' + d.subject, s.color);
+  const cards = cardsOfDeck(id), due = cards.filter(isReview).length, fresh = cards.filter(c => !c.seen).length, sure = cards.filter(c => c.box >= 4).length;
+  const [l1] = labels(d);
+  const list = cards.map(c => `<div class="card-item" data-act="editCard" data-id="${c.id}">
+      <div class="txt"><div>${esc(c.front)}</div><div>${esc(c.back)}</div></div>
+      <div class="dots" title="Lernfortschritt">${Array.from({ length: MAX_BOX }, (_, i) => `<i class="${i < c.box ? 'on' : ''}"></i>`).join('')}</div></div>`).join('');
+  view.innerHTML = `
+    <div class="stats-row"><div class="stat"><b>${cards.length}</b><span>Karten</span></div><div class="stat"><b>${due}</b><span>heute dran</span></div><div class="stat"><b>${sure}</b><span>sitzen sicher</span></div></div>
+    <div class="actions-grid">
+      <a class="action primary" href="#/lernen/${id}">🃏 Lernen<small>${due ? plural(due, 'Karte', 'Karten') + ' dran' : fresh ? fresh + ' neu' : 'Alles erledigt'}</small></a>
+      <a class="action" href="#/quiz/${id}">❓ Quiz<small>Multiple Choice</small></a>
+      ${d.type === 'vokabel' ? `<a class="action" href="#/schreiben/${id}">✍️ Schreiben<small>Wort eintippen</small></a>` : ''}
+      <a class="action" href="#/import/${id}">📷 Aus Foto<small>Text erkennen</small></a>
+    </div>
+    ${d.type === 'vokabel' ? `<div class="segmented">
+      <button data-act="setDir" data-v="vor" class="${d.dir === 'vor' ? 'on' : ''}">${esc(l1)} → Deutsch</button>
+      <button data-act="setDir" data-v="rueck" class="${d.dir === 'rueck' ? 'on' : ''}">Deutsch → ${esc(l1)}</button>
+      <button data-act="setDir" data-v="mix" class="${d.dir === 'mix' ? 'on' : ''}">Gemischt</button></div>` : ''}
+    <div class="row-between"><h3>Karten</h3><button class="btn small primary" data-act="addCard">＋ Karte</button></div>
+    ${cards.length ? `<div class="card-list">${list}</div>` : '<div class="empty"><p>Noch keine Karten. Tippe auf <b>＋ Karte</b> oder erstelle sie mit <b>📷 Aus Foto</b>.</p></div>'}
+    <div class="footer-actions"><button class="btn small" data-act="renameDeck">Umbenennen</button><button class="btn small danger" data-act="deleteDeck">Stapel löschen</button></div>`;
+  S = { kind: 'deck', deckId: id };
+}
+A.setDir = el => { const d = deckById(S.deckId); d.dir = el.dataset.v; save(); renderDeck(d.id); };
+A.renameDeck = () => {
+  const d = deckById(S.deckId);
+  const n = prompt('Neuer Name für den Stapel:', d.name);
+  if (n && n.trim()) { d.name = n.trim().slice(0, 60); save(); renderDeck(d.id); }
+};
+A.deleteDeck = () => {
+  const d = deckById(S.deckId), n = cardsOfDeck(d.id).length;
+  if (!confirm(`Stapel „${d.name}“ mit ${plural(n, 'Karte', 'Karten')} wirklich löschen? Das kann man nicht rückgängig machen.`)) return;
+  data.cards = data.cards.filter(c => c.deckId !== d.id);
+  data.decks = data.decks.filter(x => x.id !== d.id);
+  save(); toast('Stapel gelöscht'); go('#/fach/' + d.subject);
+};
+
+function cardEditor(deckId, card) {
+  const d = deckById(deckId), [l1, l2] = labels(d);
+  modal(`<h2>${card ? 'Karte bearbeiten' : 'Neue Karte'}</h2>
+    <form id="f"><div class="field"><label>${esc(l1)}</label><textarea class="input" name="front" rows="2" required style="min-height:70px">${esc(card?.front)}</textarea></div>
+    <div class="field"><label>${esc(l2)}</label><textarea class="input" name="back" rows="2" required style="min-height:70px">${esc(card?.back)}</textarea></div>
+    ${d.type === 'vokabel' ? '<p class="muted small">Tipp: Mehrere richtige Antworten mit Komma trennen, z. B. „schön, hübsch“.</p>' : ''}
+    <div class="row">${card ? '<button type="button" class="btn danger" data-act="deleteCard">Löschen</button><span style="flex:1"></span>' : ''}
+      <button type="button" class="btn ghost" data-close>${card ? 'Abbrechen' : 'Fertig'}</button>
+      <button class="btn primary">${card ? 'Speichern' : 'Speichern & nächste'}</button></div></form>`,
+  (m, close) => {
+    m.dataset.cardId = card?.id || '';
+    const f = $('#f', m);
+    f.addEventListener('submit', e => {
+      e.preventDefault();
+      const front = f.front.value.trim(), back = f.back.value.trim();
+      if (!front || !back) return;
+      if (card) { card.front = front; card.back = back; save(); close(); }
+      else {
+        data.cards.push(newCard(deckId, front, back, uid())); save();
+        f.reset(); f.front.focus(); toast('Karte gespeichert', 1200);
+      }
+      renderDeck(deckId);
+    });
+    // Enter im ersten Feld springt ins zweite
+    f.front.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); f.back.focus(); } });
+    f.back.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); f.requestSubmit(); } });
+  });
+}
+A.addCard = () => cardEditor(S.deckId);
+A.editCard = el => cardEditor(S.deckId, cardById(el.dataset.id));
+A.deleteCard = el => {
+  const m = el.closest('.modal'), c = cardById(m.dataset.cardId);
+  if (!c || !confirm('Diese Karte löschen?')) return;
+  data.cards = data.cards.filter(x => x.id !== c.id); save();
+  m.parentElement.remove(); renderDeck(c.deckId);
+};
+
+/* ---------- Lernkarten-Sitzung ---------- */
+function directionFor(d) { return d.type === 'vokabel' && (d.dir === 'rueck' || (d.dir === 'mix' && Math.random() < 0.5)); }
+
+function startLearn(target, free) {
+  let cards, back, title, color;
+  if (target === 'alle') { cards = data.cards; back = '#/'; title = 'Alle Fächer'; }
+  else if (target?.startsWith('fach:')) { const k = target.slice(5); cards = cardsOfSubject(k); back = '#/fach/' + k; title = SUBJECTS[k]?.name; color = SUBJECTS[k]?.color; }
+  else if (target?.startsWith('plan:')) return startPlanLearn(target);
+  else { const d = deckById(target); if (!d) return go('#/'); cards = cardsOfDeck(d.id); back = '#/stapel/' + d.id; title = d.name; color = SUBJECTS[d.subject].color; }
+  setHeader(title || 'Lernen', back, color);
+  setFocus(true);
+  const pool = free ? cards : cards.filter(isDue);
+  if (!pool.length) {
+    view.innerHTML = `<div class="end"><div class="big">${cards.length ? '🎉' : '🗂️'}</div>
+      <h2>${cards.length ? 'Für heute ist alles erledigt!' : 'Noch keine Karten'}</h2>
+      <p>${cards.length ? 'Die Karten kommen wieder, wenn es Zeit zum Wiederholen ist.' : 'Lege zuerst ein paar Karten an.'}</p>
+      <div class="stack" style="margin-top:22px">${cards.length ? `<a class="btn primary" href="#/lernen/${encodeURIComponent(target)}/frei">Trotzdem alle üben</a>` : ''}<a class="btn" href="${back}">Zurück</a></div></div>`;
+    return;
+  }
+  const ordered = free ? shuffle(pool) : [...shuffle(pool.filter(c => c.seen)), ...shuffle(pool.filter(c => !c.seen))];
+  const queue = ordered.slice(0, free ? 40 : 30).map(c => ({ id: c.id, rev: directionFor(deckById(c.deckId)), retry: false }));
+  S = { kind: 'learn', queue, total: queue.length, done: 0, right: 0, wrong: 0, xp: 0, free, back, flipped: false };
+  renderLearnCard();
+}
+
+// Lernrunde aus dem Lernplan: neue Karten, Wiederholung oder Generalprobe
+function startPlanLearn(target) {
+  const [, eid, mode] = target.split(':');
+  const e = examById(eid);
+  if (!e) return go('#/plan');
+  const p = computePlan(e), s = SUBJECTS[e.subject];
+  setHeader(mode === 'neu' ? 'Neue Karten' : mode === 'wdh' ? 'Wiederholen' : 'Generalprobe', '#/plan', s.color);
+  setFocus(true);
+  const ec = examCards(e);
+  let pool = mode === 'neu' ? ec.filter(c => !c.seen).slice(0, p.newTodo)
+    : mode === 'wdh' ? shuffle(ec.filter(c => c.seen && isDue(c))).slice(0, 40)
+    : shuffle(ec).sort((a, b) => (a.box || 0) - (b.box || 0)).slice(0, 50);
+  if (!pool.length) {
+    view.innerHTML = `<div class="end"><div class="big">🎉</div><h2>Dafür gibt es heute nichts mehr zu tun!</h2><div class="stack" style="margin-top:22px"><a class="btn primary" href="#/plan">Zum Lernplan</a></div></div>`;
+    return;
+  }
+  if (mode === 'neu') pool = shuffle(pool);
+  const queue = pool.map(c => ({ id: c.id, rev: directionFor(deckById(c.deckId)), retry: false }));
+  S = { kind: 'learn', queue, total: queue.length, done: 0, right: 0, wrong: 0, xp: 0, free: false, back: '#/plan', flipped: false,
+    planKey: mode === 'alle' ? `${e.id}:${todayStr()}:karten` : null };
+  renderLearnCard();
+}
+
+function renderLearnCard() {
+  const it = S.queue[0], c = cardById(it?.id);
+  if (!c) { S.queue.shift(); return S.queue.length ? renderLearnCard() : renderLearnEnd(); }
+  const d = deckById(c.deckId), [l1, l2] = labels(d);
+  const [q, a, lq, la] = it.rev ? [c.back, c.front, l2, l1] : [c.front, c.back, l1, l2];
+  S.flipped = false;
+  view.innerHTML = `${progressBar(S.done / (S.done + S.queue.length))}
+    <div class="session-meta">${SUBJECTS[d.subject].icon} ${esc(d.name)} ${it.retry ? '<span class="tag">Nochmal</span>' : ''}${S.free ? '<span class="tag">Freies Üben</span>' : ''}</div>
+    <div class="flash" id="flash" data-act="flip"><div class="flash-inner">
+      <div class="face front"><div class="lbl">${esc(lq)}</div><div class="txt">${fmt(q)}</div><div class="hint">Tippen zum Umdrehen</div></div>
+      <div class="face back"><div class="lbl">${esc(la)}</div><div class="txt">${fmt(a)}</div></div>
+    </div></div>
+    <div class="answer-row" id="ans" style="visibility:hidden">
+      <button class="btn bad" data-act="learnAns" data-ok="0">✗ Nochmal</button>
+      <button class="btn ok" data-act="learnAns" data-ok="1">✓ Gewusst</button></div>
+    <p class="center muted small">${plural(S.queue.length, 'Karte', 'Karten')} übrig</p>`;
+}
+A.flip = () => {
+  if (!S || S.kind !== 'learn') return;
+  S.flipped = !S.flipped;
+  $('#flash').classList.toggle('flipped', S.flipped);
+  if (S.flipped) $('#ans').style.visibility = 'visible';
+};
+A.learnAns = el => learnAnswer(el.dataset.ok === '1');
+function learnAnswer(ok) {
+  const it = S.queue.shift(), c = cardById(it.id);
+  if (c) {
+    if (!it.retry) {
+      if (!S.free) { applyAnswer(c, ok); capDueForExams(c); }
+      ok ? S.right++ : S.wrong++;
+    }
+    const ev = recordAnswer(ok, deckById(c.deckId)?.subject);
+    S.xp += ev.xp;
+    handleEvents(ev);
+    if (!ok) S.queue.splice(Math.min(S.queue.length, 3), 0, { ...it, retry: true });
+  }
+  S.done++;
+  save();
+  S.queue.length ? renderLearnCard() : renderLearnEnd();
+}
+function renderLearnEnd() {
+  if (S.planKey) { data.planDone[S.planKey] = true; save(); }
+  const total = S.right + S.wrong, pct = total ? Math.round(S.right / total * 100) : 0;
+  renderEnd(pct >= 90 ? '🏆' : pct >= 60 ? '💪' : '🌱', pct >= 90 ? 'Super gemacht!' : pct >= 60 ? 'Gut gemacht!' : 'Dranbleiben lohnt sich!',
+    [`${S.right} von ${total} sofort gewusst (${pct} %)`, S.free ? 'Freies Üben – der Lernplan bleibt unverändert.' : 'Nicht gewusste Karten kommen bald wieder.'], S.back);
+}
+
+function renderEnd(icon, title, lines, back) {
+  view.innerHTML = `<div class="end"><div class="big">${icon}</div><h2>${title}</h2>${lines.map(l => `<p>${l}</p>`).join('')}
+    <div class="xp-gain">+${S.xp} XP</div>
+    <div class="stack"><button class="btn primary" data-act="again">Nochmal</button><a class="btn" href="${back}">Fertig</a></div></div>`;
+}
+A.again = () => route();
+
+/* ---------- Quiz (Multiple Choice) ---------- */
+function startQuiz(id) {
+  const d = deckById(id);
+  if (!d) return go('#/');
+  const back = '#/stapel/' + id;
+  setHeader('Quiz: ' + d.name, back, SUBJECTS[d.subject].color);
+  setFocus(true);
+  const cards = cardsOfDeck(id), pool = cards.length >= 4 ? cards : cardsOfSubject(d.subject);
+  if (!cards.length || pool.length < 4) {
+    view.innerHTML = `<div class="end"><div class="big">🧩</div><h2>Noch zu wenige Karten</h2><p>Für ein Quiz brauchst du mindestens 4 Karten.</p><div class="stack" style="margin-top:20px"><a class="btn" href="${back}">Zurück</a></div></div>`;
+    return;
+  }
+  const qs = shuffle(cards).slice(0, 10).map(c => {
+    const rev = directionFor(d);
+    const a = rev ? c.front : c.back;
+    const others = [...new Set(shuffle(pool.filter(o => o.id !== c.id)).map(o => rev ? o.front : o.back))].filter(x => x !== a).slice(0, 3);
+    return { cid: c.id, q: rev ? c.back : c.front, a, opts: shuffle([a, ...others]) };
+  });
+  S = { kind: 'quiz', deckId: id, subject: d.subject, qs, i: 0, right: 0, xp: 0, answered: false, back };
+  renderQuiz();
+}
+function renderQuiz() {
+  const q = S.qs[S.i];
+  S.answered = false;
+  view.innerHTML = `${progressBar(S.i / S.qs.length)}
+    <div class="session-meta">Frage ${S.i + 1} von ${S.qs.length}</div>
+    <div class="card quiz-q">${fmt(q.q)}</div>
+    <div class="options">${q.opts.map((o, k) => `<button class="btn option" data-act="quizPick" data-k="${k}">${fmt(o)}</button>`).join('')}</div>
+    <div id="next" style="margin-top:14px"></div>`;
+}
+A.quizPick = el => {
+  if (S.answered) return;
+  S.answered = true;
+  const q = S.qs[S.i], chosen = q.opts[+el.dataset.k], ok = chosen === q.a;
+  document.querySelectorAll('.option').forEach((b, k) => {
+    if (q.opts[k] === q.a) b.classList.add('right');
+    else if (b === el) b.classList.add('wrong');
+  });
+  if (ok) S.right++;
+  else { const c = cardById(q.cid); if (c) { c.box = 0; c.due = todayStr(); } } // Fehler kommen in die Lernkarten
+  const ev = recordAnswer(ok, S.subject);
+  S.xp += ev.xp; handleEvents(ev);
+  $('#next').innerHTML = `<button class="btn primary" style="width:100%" data-act="quizNext">${S.i + 1 < S.qs.length ? 'Weiter →' : 'Ergebnis'}</button>`;
+};
+A.quizNext = () => {
+  S.i++;
+  if (S.i < S.qs.length) return renderQuiz();
+  const n = S.qs.length, perfect = S.right === n;
+  if (perfect) { data.stats.quizPerfect++; handleEvents({ badges: checkBadges() }); }
+  save();
+  renderEnd(perfect ? '🎯' : S.right / n >= 0.7 ? '💪' : '🌱', perfect ? 'Alles richtig!' : `${S.right} von ${n} richtig`,
+    [perfect ? 'Ein perfektes Quiz!' : 'Falsche Antworten kommen in deine Lernkarten.'], S.back);
+};
+
+/* ---------- Schreiben (Vokabeln eintippen) ---------- */
+const norm = s => s.toLowerCase().replace(/\(.*?\)/g, '').replace(/[’`´]/g, "'").replace(/[.!?¿¡"„“]/g, '').replace(/\s+/g, ' ').trim();
+const noAccents = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '');
+function checkText(input, answer) {
+  const u = norm(input);
+  if (!u) return 'wrong';
+  const alts = [answer, ...answer.split(/[,;/]|\boder\b/)].map(norm).filter(Boolean);
+  if (alts.includes(u)) return 'ok';
+  if (alts.map(noAccents).includes(noAccents(u))) return 'accent';
+  return 'wrong';
+}
+
+function startWrite(id) {
+  const d = deckById(id);
+  if (!d) return go('#/');
+  const back = '#/stapel/' + id;
+  setHeader('Schreiben: ' + d.name, back, SUBJECTS[d.subject].color);
+  setFocus(true);
+  const cards = cardsOfDeck(id);
+  if (!cards.length) { view.innerHTML = `<div class="end"><div class="big">✍️</div><h2>Noch keine Karten</h2><div class="stack"><a class="btn" href="${back}">Zurück</a></div></div>`; return; }
+  const due = cards.filter(isDue);
+  const list = shuffle(due.length >= 5 ? due : cards).slice(0, 15).map(c => ({ id: c.id, rev: directionFor(d) }));
+  S = { kind: 'write', deckId: id, subject: d.subject, list, i: 0, right: 0, xp: 0, checked: false, back };
+  renderWrite();
+}
+function renderWrite() {
+  const it = S.list[S.i], c = cardById(it.id), d = deckById(S.deckId), [l1, l2] = labels(d);
+  S.checked = false;
+  view.innerHTML = `${progressBar(S.i / S.list.length)}
+    <div class="session-meta">Wort ${S.i + 1} von ${S.list.length}</div>
+    <div class="card quiz-q"><div class="lbl muted small" style="font-weight:600;margin-bottom:8px">${esc(it.rev ? l2 : l1)}</div>${fmt(it.rev ? c.back : c.front)}</div>
+    <form id="wf" style="margin-top:14px"><input class="input" id="wi" placeholder="${esc(it.rev ? l1 : l2)} eintippen …" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+    <div id="wfb"></div>
+    <div class="answer-row" id="wbtn"><button type="button" class="btn" data-act="writeSkip">Weiß nicht</button><button class="btn primary">Prüfen</button></div></form>`;
+  $('#wf').addEventListener('submit', e => { e.preventDefault(); S.checked ? writeNext() : writeCheck(false); });
+  $('#wi').focus();
+}
+function writeCheck(skip) {
+  const it = S.list[S.i], c = cardById(it.id), answer = it.rev ? c.front : c.back;
+  const r = skip ? 'wrong' : checkText($('#wi').value, answer);
+  S.checked = true; S.lastOk = r !== 'wrong';
+  $('#wi').classList.add(S.lastOk ? 'right' : 'wrong');
+  $('#wi').readOnly = true;
+  $('#wfb').innerHTML = r === 'ok' ? `<div class="feedback ok">✓ Richtig!</div>`
+    : r === 'accent' ? `<div class="feedback ok">✓ Fast perfekt – achte auf die Akzente: <b>${esc(answer)}</b></div>`
+    : `<div class="feedback bad">✗ Richtig wäre: <b>${esc(answer)}</b>${skip ? '' : '<br><button type="button" class="btn small" style="margin-top:8px" data-act="writeOverride">Ich hatte doch recht (Tippfehler)</button>'}</div>`;
+  $('#wbtn').innerHTML = `<span></span><button class="btn primary">Weiter →</button>`;
+  writeRecord();
+}
+function writeRecord() {
+  const it = S.list[S.i], c = cardById(it.id);
+  if (S.lastOk) S.right++;
+  if (c) { applyAnswer(c, S.lastOk); capDueForExams(c); }
+  const ev = recordAnswer(S.lastOk, S.subject);
+  S.xp += ev.xp; handleEvents(ev);
+}
+A.writeSkip = () => writeCheck(true);
+A.writeOverride = el => {
+  // Antwort nachträglich als richtig werten
+  const it = S.list[S.i], c = cardById(it.id);
+  S.right++; S.xp += 8; data.stats.xp += 8; data.stats.totalCorrect++;
+  if (c) { c.box = Math.min(1, MAX_BOX); c.due = addDays(todayStr(), 1); }
+  save();
+  $('#wi').classList.replace('wrong', 'right');
+  el.closest('.feedback').outerHTML = '<div class="feedback ok">✓ Als richtig gewertet</div>';
+};
+function writeNext() {
+  S.i++;
+  if (S.i < S.list.length) return renderWrite();
+  const n = S.list.length;
+  renderEnd(S.right === n ? '🏆' : S.right / n >= 0.6 ? '💪' : '🌱', `${S.right} von ${n} richtig geschrieben`, ['Jedes Wort, das du schreibst, merkst du dir besser.'], S.back);
+}
+
+/* ---------- Mathe ---------- */
+function startMath(topicId, from) {
+  let topic = TOPICS.find(t => t.id === topicId);
+  if (!topic && topicId?.startsWith('mix:')) {
+    const e = examById(topicId.slice(4)), list = (e?.topics || []).map(id => TOPICS.find(t => t.id === id)).filter(Boolean);
+    if (list.length) topic = { id: topicId, name: 'Mathe-Mix', icon: '🧮', gen: () => list[Math.floor(Math.random() * list.length)].gen() };
+  }
+  if (!topic) return go('#/fach/mathe');
+  const back = from === 'plan' ? '#/plan' : '#/fach/mathe';
+  setHeader(topic.name.replace('­', ''), back, SUBJECTS.mathe.color);
+  setFocus(true);
+  S = { kind: 'math', topic, n: 0, total: 10, right: 0, xp: 0, back };
+  nextMathTask();
+}
+function nextMathTask() {
+  S.task = S.topic.gen();
+  S.checked = false;
+  renderMathTask();
+}
+function renderMathTask() {
+  const t = S.task, pen = penMode();
+  S.pad?.destroy(); S.pad = null;
+  view.innerHTML = `${progressBar(S.n / S.total)}
+    <div class="session-meta" style="justify-content:space-between">${S.topic.icon} Aufgabe ${S.n + 1} von ${S.total}
+      <button class="pen-toggle ${pen ? 'on' : ''}" data-act="togglePen">✏️ Stift ${pen ? 'an' : 'aus'}</button></div>
+    <div class="card math-q"><div class="prompt">${t.prompt}</div><div class="expr ${t.text ? 'text' : ''}">${t.question}</div></div>
+    ${pen ? '<div id="padBox"></div>' : ''}
+    <form id="mf" class="math-inputs ${pen ? 'pen' : ''}">
+      ${t.inputs.map((inp, i) => `<label class="math-in"><span>${inp.label}</span><input class="input" name="a${i}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" ${pen ? 'placeholder="✏️"' : ''}>${inp.unit ? `<em>${inp.unit}</em>` : ''}</label>`).join('')}
+      <p class="muted small" style="margin:0">${pen
+        ? 'Schreib das Ergebnis mit dem Stift direkt ins Feld (Brüche als 3/4). Oder rechne auf dem Blatt und kontrolliere dann selbst.'
+        : 'Brüche als 3/4 eingeben, Dezimalzahlen mit Komma.'}</p>
+      <div id="mfb"></div>
+      <div class="answer-row" id="mbtn">${pen
+        ? '<button type="button" class="btn" data-act="mathSelf">Selbst kontrollieren</button>'
+        : '<button type="button" class="btn" data-act="mathSkip">Lösung zeigen</button>'}<button class="btn primary">Prüfen</button></div>
+    </form>`;
+  if (pen) S.pad = createPad($('#padBox'), { height: window.innerWidth >= 700 ? 420 : 320 });
+  $('#mf').addEventListener('submit', e => {
+    e.preventDefault();
+    if (S.checked === 'self') return;
+    S.checked ? mathNext() : mathCheck(false);
+  });
+  if (!pen) $('#mf input').focus();
+}
+A.togglePen = () => {
+  data.settings.penMode = !penMode(); save();
+  if (S?.kind === 'math' && !S.checked) renderMathTask();
+  else toast(`Stift-Modus ${penMode() ? 'an' : 'aus'} – gilt ab der nächsten Aufgabe`);
+};
+// Ohne Handschrift-Erkennung: Lösung ansehen und selbst bewerten
+A.mathSelf = () => {
+  if (S.checked) return;
+  S.checked = 'self';
+  const t = S.task;
+  document.querySelectorAll('#mf input').forEach(el => { el.readOnly = true; });
+  $('#mfb').innerHTML = `<div class="feedback neutral">Lösung: ${mathSolution(t)}
+    <ol class="steps">${t.steps.map(x => `<li>${x}</li>`).join('')}</ol>
+    <p style="margin:10px 0 4px">Vergleiche mit deinem Rechenblatt – hattest du es richtig?</p></div>`;
+  $('#mbtn').innerHTML = `<button type="button" class="btn bad" data-act="mathRate" data-ok="0">✗ Falsch</button><button type="button" class="btn ok" data-act="mathRate" data-ok="1">✓ Richtig</button>`;
+};
+A.mathRate = el => {
+  if (S.checked !== 'self') return;
+  const ok = el.dataset.ok === '1';
+  S.checked = true;
+  const fb = $('#mfb .feedback');
+  fb.classList.replace('neutral', ok ? 'ok' : 'bad');
+  fb.querySelector('p').textContent = ok ? '✓ Super, richtig gerechnet!' : '✗ Schau dir den Lösungsweg nochmal an.';
+  $('#mbtn').innerHTML = `<span></span><button class="btn primary">${S.n + 1 < S.total ? 'Nächste Aufgabe →' : 'Ergebnis'}</button>`;
+  if (ok) S.right++;
+  const ev = recordAnswer(ok, 'mathe', 'math');
+  S.xp += ev.xp; handleEvents(ev);
+};
+const mathSolution = t => t.inputs.map(inp => `${inp.label} ${inp.show || String(inp.answer).replace('.', ',').replace('-', '−')}${inp.unit ? ' ' + inp.unit : ''}`).join(', ');
+function mathCheck(skip) {
+  const t = S.task, inputs = [...document.querySelectorAll('#mf input')];
+  let results = inputs.map((el, i) => skip ? false : checkNumber(el.value, t.inputs[i].answer, t.inputs[i].tol));
+  if (!skip && t.unordered && !results.every(Boolean)) {
+    // Reihenfolge egal (z. B. Lösungen einer quadratischen Gleichung)
+    const n = inputs.length;
+    const swapped = inputs.map((el, i) => checkNumber(el.value, t.inputs[n - 1 - i].answer, t.inputs[n - 1 - i].tol));
+    if (swapped.every(Boolean)) results = swapped;
+  }
+  if (!skip && results.some(r => r === null)) {
+    const empty = inputs.some(el => !el.value.trim());
+    $('#mfb').innerHTML = `<div class="feedback bad">${empty ? 'Bitte fülle alle Felder aus.' : 'Das sieht nicht wie eine Zahl aus. Beispiele: 7, −2, 3/4, 0,5'}</div>`;
+    return;
+  }
+  S.checked = true;
+  const ok = results.every(Boolean);
+  inputs.forEach((el, i) => { el.readOnly = true; el.classList.add(results[i] ? 'right' : 'wrong'); });
+  const sol = mathSolution(t);
+  $('#mfb').innerHTML = `<div class="feedback ${ok ? 'ok' : 'bad'}">${ok ? '✓ Richtig!' : `✗ Lösung: ${sol}`}
+    <ol class="steps">${t.steps.map(s => `<li>${s}</li>`).join('')}</ol></div>`;
+  $('#mbtn').innerHTML = `<span></span><button class="btn primary">${S.n + 1 < S.total ? 'Nächste Aufgabe →' : 'Ergebnis'}</button>`;
+  if (ok) S.right++;
+  const ev = recordAnswer(ok, 'mathe', 'math');
+  S.xp += ev.xp; handleEvents(ev);
+}
+A.mathSkip = () => mathCheck(true);
+function mathNext() {
+  S.n++;
+  if (S.n < S.total) return nextMathTask();
+  S.pad?.destroy(); S.pad = null;
+  logMathSession(S.topic.id); save();
+  renderEnd(S.right >= 9 ? '🏆' : S.right >= 6 ? '💪' : '🌱', `${S.right} von ${S.total} richtig`,
+    [S.right >= 9 ? 'Du hast das Thema voll im Griff!' : 'Übung macht die Meisterin – nochmal?'], S.back);
+}
+
+/* ---------- Import aus Foto / Text ---------- */
+function startImport(id) {
+  const d = deckById(id);
+  if (!d) return go('#/');
+  setHeader('Karten aus Foto', '#/stapel/' + id, SUBJECTS[d.subject].color);
+  setFocus(true);
+  S = { kind: 'import', deckId: id, mode: d.type === 'vokabel' ? 'vokabel' : 'luecke', text: '', back: '#/stapel/' + id };
+  renderImportSource();
+}
+function renderImportSource() {
+  const d = deckById(S.deckId);
+  view.innerHTML = `
+    <div class="segmented" style="margin:4px 0 16px">
+      <button data-act="impMode" data-v="vokabel" class="${S.mode === 'vokabel' ? 'on' : ''}">📝 Vokabelliste</button>
+      <button data-act="impMode" data-v="luecke" class="${S.mode === 'luecke' ? 'on' : ''}">🧩 Lückentext</button></div>
+    <p class="muted small" style="margin-top:0">${S.mode === 'vokabel'
+      ? 'Fotografiere eine Vokabelliste. Jede Zeile wird zu einer Karte – z. B. <i>la maison – das Haus</i>.'
+      : 'Fotografiere eine Seite aus Buch oder Heft. Danach tippst du die wichtigen Wörter an – daraus werden Lückentext-Karten.'}</p>
+    <div class="source-grid">
+      <label class="source"><span>📷</span>Foto aufnehmen<small>oder aus Fotos wählen</small>
+        <input type="file" accept="image/*" id="imgIn" hidden></label>
+      <button class="source" data-act="impPaste"><span>📋</span>Text einfügen<small>abtippen oder kopieren</small></button>
+    </div>
+    <div class="hint-box"><p>🔒 Die Texterkennung läuft direkt auf dem Gerät – das Foto wird nirgends hochgeladen. Beim allerersten Mal werden die Sprachdaten für ${SUBJECTS[d.subject].name} geladen (braucht Internet, ca. 10–20 MB).</p></div>`;
+  $('#imgIn').addEventListener('change', e => { const f = e.target.files[0]; if (f) runOCR(f); });
+}
+A.impMode = el => { S.mode = el.dataset.v; renderImportSource(); };
+A.impPaste = () => { S.text = ''; renderImportText(); };
+
+async function runOCR(file) {
+  const d = deckById(S.deckId), url = URL.createObjectURL(file);
+  view.innerHTML = `<div class="ocr-progress"><img class="preview-img" src="${url}" alt=""><div class="spinner"></div><b id="ocrStat">Bild wird vorbereitet …</b>
+    <div class="progress" style="max-width:280px;margin:14px auto"><i id="ocrBar" style="width:0"></i></div><p class="muted small">Das kann ein bisschen dauern.</p></div>`;
+  const session = S;
+  try {
+    const text = await recognizeImage(file, SUBJECTS[d.subject].lang, (msg, p) => {
+      const st = $('#ocrStat'), bar = $('#ocrBar');
+      if (st) st.textContent = msg;
+      if (bar) bar.style.width = Math.round(p * 100) + '%';
+    });
+    if (S !== session) return; // Nutzerin hat die Seite inzwischen verlassen
+    S.text = text; S.fromPhoto = true;
+    if (!text.trim()) toast('Kein Text erkannt – versuch ein schärferes Foto mit gutem Licht.', 4000);
+    renderImportText();
+  } catch (e) {
+    if (S !== session) return;
+    console.error(e);
+    toast(e.message || 'Texterkennung fehlgeschlagen', 4500);
+    renderImportSource();
+  } finally { URL.revokeObjectURL(url); }
+}
+
+function renderImportText() {
+  view.innerHTML = `<h3 style="margin:4px 0 6px">${S.fromPhoto ? 'Erkannter Text' : 'Text einfügen'}</h3>
+    <p class="muted small" style="margin-top:0">${S.fromPhoto ? 'Prüfe den Text kurz und verbessere Erkennungsfehler.' : S.mode === 'vokabel' ? 'Eine Vokabel pro Zeile, z. B. <i>la maison – das Haus</i>.' : 'Füge einen Text ein, aus dem Lückentext-Karten werden sollen.'}</p>
+    <textarea class="input" id="impText" placeholder="${S.mode === 'vokabel' ? 'la maison – das Haus\nle chat – die Katze' : 'Text hier einfügen …'}">${esc(S.text)}</textarea>
+    <div class="answer-row"><button class="btn" data-act="impBack">Zurück</button><button class="btn primary" data-act="impNext">Weiter →</button></div>`;
+}
+A.impBack = () => { S.fromPhoto = false; renderImportSource(); };
+A.impNext = () => {
+  S.text = $('#impText').value;
+  if (!S.text.trim()) return toast('Der Text ist noch leer.');
+  if (S.mode === 'vokabel') { S.rows = parseVocab(S.text); renderVocabTable(); }
+  else { S.sentences = splitSentences(S.text); S.sel = new Set(suggestClozes(S.sentences)); renderCloze(); }
+};
+
+function renderVocabTable() {
+  const d = deckById(S.deckId), [l1, l2] = labels(d);
+  view.innerHTML = `<h3 style="margin:4px 0 6px">${plural(S.rows.length, 'Vokabel', 'Vokabeln')} gefunden</h3>
+    <p class="muted small" style="margin-top:0">Prüfe die Paare. Leere Zeilen werden nicht gespeichert.</p>
+    <div class="vocab-row muted small" style="font-weight:600"><span>${esc(l1)}</span><span>${esc(l2)}</span><span></span></div>
+    <div id="rows">${S.rows.map(([a, b]) => vocabRow(a, b)).join('')}</div>
+    <button class="btn small" data-act="vocabAdd">＋ Zeile</button>
+    <div class="sticky-save"><button class="btn primary" data-act="vocabSave">In Stapel speichern</button></div>`;
+}
+const vocabRow = (a = '', b = '') => `<div class="vocab-row"><input class="input" value="${esc(a)}"><input class="input" value="${esc(b)}"><button data-act="vocabDel" aria-label="Zeile löschen">✕</button></div>`;
+A.vocabAdd = () => $('#rows').insertAdjacentHTML('beforeend', vocabRow());
+A.vocabDel = el => el.parentElement.remove();
+A.vocabSave = () => {
+  const pairs = [...document.querySelectorAll('#rows .vocab-row')].map(r => [...r.querySelectorAll('input')].map(i => i.value.trim())).filter(([a, b]) => a && b);
+  if (!pairs.length) return toast('Es gibt noch keine vollständigen Paare.');
+  for (const [a, b] of pairs) data.cards.push(newCard(S.deckId, a, b, uid()));
+  finishImport(pairs.length);
+};
+
+function renderCloze() {
+  if (!S.sentences.length) { toast('Keine vollständigen Sätze gefunden.'); return renderImportText(); }
+  view.innerHTML = `<h3 style="margin:4px 0 6px">Wichtige Wörter antippen</h3>
+    <p class="muted small" style="margin-top:0">Jedes markierte Wort wird zu einer Lücke. Vorschläge sind schon markiert – tippe zum Ändern.</p>
+    <div class="row" style="margin-bottom:12px"><button class="btn small" data-act="clozeSuggest">✨ Vorschläge</button><button class="btn small" data-act="clozeClear">Alle abwählen</button></div>
+    ${S.sentences.map((s, i) => `<div class="sentence">${tokenize(s).map((t, j) => `<button class="w ${S.sel.has(i + ':' + j) ? 'sel' : ''}" data-act="clozeToggle" data-k="${i}:${j}">${esc(t)}</button>`).join(' ')}</div>`).join('')}
+    <div class="sticky-save"><button class="btn primary" id="clozeSave" data-act="clozeSave">${plural(S.sel.size, 'Karte', 'Karten')} speichern</button></div>`;
+}
+A.clozeToggle = el => {
+  const k = el.dataset.k;
+  S.sel.has(k) ? S.sel.delete(k) : S.sel.add(k);
+  el.classList.toggle('sel');
+  $('#clozeSave').textContent = `${plural(S.sel.size, 'Karte', 'Karten')} speichern`;
+};
+A.clozeSuggest = () => { S.sel = new Set(suggestClozes(S.sentences)); renderCloze(); };
+A.clozeClear = () => { S.sel.clear(); renderCloze(); };
+A.clozeSave = () => {
+  let n = 0;
+  for (const k of S.sel) {
+    const [i, j] = k.split(':').map(Number), toks = tokenize(S.sentences[i]), core = wordCore(toks[j]);
+    if (!core) continue;
+    const front = toks.map((t, x) => x === j ? t.replace(core, '_____') : t).join(' ');
+    data.cards.push(newCard(S.deckId, front, core, uid()));
+    n++;
+  }
+  if (!n) return toast('Tippe zuerst auf mindestens ein Wort.');
+  finishImport(n);
+};
+function finishImport(n) {
+  if (S.fromPhoto) data.stats.photoImports++;
+  const b = checkBadges();
+  save();
+  handleEvents({ badges: b });
+  toast(`✓ ${plural(n, 'Karte', 'Karten')} hinzugefügt`);
+  go('#/stapel/' + S.deckId);
+}
+
+/* ---------- Lernplan & Schularbeiten ---------- */
+const topicName = id => TOPICS.find(t => t.id === id)?.name.replace('­', '') || id;
+const examTitle = e => `${SUBJECTS[e.subject].name}-${EXAM_TYPES[e.type] || 'Schularbeit'}`;
+const countdown = n => n === 0 ? 'heute' : n === 1 ? 'morgen' : `in ${n} Tagen`;
+
+// Aufgaben für heute zu einer Schularbeit
+function planTasks(e, p) {
+  const s = SUBJECTS[e.subject], tasks = [];
+  if (p.isExamDay) return [{ icon: '🍀', text: `Heute ist die ${examTitle(e)} – viel Erfolg!`, info: true }];
+  if (!p.isLearnDay) return [];
+  if (p.newTodo > 0) tasks.push({ icon: '🆕', text: `${plural(p.newTodo, 'neue Karte', 'neue Karten')} lernen`, href: `#/lernen/plan:${e.id}:neu` });
+  else if (p.isNewDay && p.seenToday > 0) tasks.push({ icon: '🆕', text: 'Neue Karten für heute', done: true });
+  if (p.reviewDue > 0) tasks.push({ icon: '🔁', text: `${plural(p.reviewDue, 'Karte', 'Karten')} wiederholen`, href: `#/lernen/plan:${e.id}:wdh` });
+  for (const tp of p.mathToday) tasks.push({ icon: '📐', text: `10 Aufgaben: ${topicName(tp)}`, href: `#/mathe/${tp}/plan` });
+  for (const tp of p.doneTodayTopics) tasks.push({ icon: '📐', text: topicName(tp), done: true });
+  if (p.isEve) {
+    if (p.cards.length) tasks.push({ icon: '🎯', text: 'Generalprobe: alle Karten', href: `#/lernen/plan:${e.id}:alle`, done: p.probeDone });
+    if (p.topics.length) tasks.push({ icon: '🧮', text: 'Mathe-Mix aus allen Themen', href: `#/mathe/mix:${e.id}/plan`, done: p.mixDone });
+  }
+  return tasks.map(t => ({ ...t, color: s.color, sub: examTitle(e) }));
+}
+const taskHTML = t => t.info ? `<div class="task info"><span class="ti">${t.icon}</span><div class="tt"><b>${esc(t.text)}</b></div></div>`
+  : t.done ? `<div class="task done" style="--c:${t.color}"><span class="ti">✓</span><div class="tt"><b>${esc(t.text)}</b><small>${esc(t.sub)}</small></div><span class="muted small">erledigt</span></div>`
+  : `<a class="task" href="${t.href}" style="--c:${t.color}"><span class="ti">${t.icon}</span><div class="tt"><b>${esc(t.text)}</b><small>${esc(t.sub)}</small></div><span class="go">Start</span></a>`;
+
+function todayOverview() {
+  const exams = upcomingExams();
+  const all = exams.map(e => [e, computePlan(e)]);
+  const tasks = all.flatMap(([e, p]) => planTasks(e, p));
+  const open = tasks.filter(t => !t.done && !t.info);
+  const minutes = all.reduce((n, [, p]) => n + p.minutes, 0);
+  return { exams, all, tasks, open, minutes };
+}
+
+function renderPlan() {
+  setHeader('Lernplan');
+  const { exams, all, tasks, open, minutes } = todayOverview();
+  const past = pastExams();
+  if (!exams.length) {
+    view.innerHTML = `<div class="empty"><div class="big">📅</div><h2 style="color:var(--text)">Wann ist die nächste Schularbeit?</h2>
+      <p>Trag Fach, Datum und Themen ein – die Lernbox verteilt den Stoff automatisch auf die Tage bis dahin, damit sich alles ausgeht.</p></div>
+      <div class="footer-actions"><a class="btn primary" href="#/plan/neu">＋ Schularbeit eintragen</a></div>
+      ${past.length ? pastHTML(past) : ''}`;
+    return;
+  }
+  view.innerHTML = `
+    <div class="row-between" style="margin-top:4px"><h3>Heute</h3><span class="muted small">${open.length ? `ca. ${Math.max(5, minutes)} Minuten` : ''}</span></div>
+    ${tasks.length ? `<div class="tasks">${tasks.map(taskHTML).join('')}</div>` : '<div class="card muted">Heute ist lernfrei 😎</div>'}
+    ${tasks.length && !open.length ? '<p class="center" style="margin:14px 0 0">🎉 <b>Alles für heute erledigt!</b></p>' : ''}
+    <div class="row-between"><h3>Schularbeiten & Tests</h3><a class="btn small primary" href="#/plan/neu">＋ Neu</a></div>
+    <div class="stack">${all.map(([e, p]) => examCardHTML(e, p)).join('')}</div>
+    ${past.length ? pastHTML(past) : ''}`;
+}
+
+function examCardHTML(e, p) {
+  const s = SUBJECTS[e.subject];
+  const pct = p.cards.length ? Math.round(p.learned / p.cards.length * 100) : 0;
+  const decks = e.deckIds.map(deckById).filter(Boolean);
+  const status = p.isExamDay ? '🍀 Heute ist es so weit – du hast dich vorbereitet!'
+    : p.unseen === 0 && p.remainingMath === 0 ? '✅ Alles einmal gelernt – jetzt nur noch wiederholen.'
+    : p.load === 'knapp' ? `⚠️ Wird knapp: ca. ${p.newQuota} neue Karten pro Tag. Tipp: jeden Tag dranbleiben oder Themen kürzen.`
+    : p.load === 'viel' ? `💪 Ordentlich Stoff: ca. ${p.newQuota} neue Karten pro Tag.`
+    : `👍 Gut machbar: ca. ${p.newQuota} neue Karten pro Tag.`;
+  const days = p.forecast.map(f => {
+    const parts = [];
+    if (f.today && p.seenToday && !f.neu) parts.push(`${p.seenToday} neue ✓`);
+    if (f.neu) parts.push(plural(f.neu, 'neue Karte', 'neue Karten'));
+    if (f.today) parts.push(...p.doneTodayTopics.map(t => topicName(t) + ' ✓'));
+    if (f.mathe.length) parts.push(f.mathe.map(topicName).join(', '));
+    if (f.date === p.eve) parts.push('🎯 Generalprobe');
+    if (!parts.length) parts.push('nur wiederholen');
+    return `<li class="${f.today ? 'today' : ''}"><span>${f.today ? 'Heute' : fmtDay(f.date)}</span><span>${parts.join(' · ')}</span></li>`;
+  }).join('');
+  return `<div class="card exam" style="--c:${s.color}">
+    <div class="exam-head"><span class="exam-ico">${s.icon}</span><div style="flex:1;min-width:0"><b>${esc(examTitle(e))}</b>
+      <div class="muted small">${fmtDay(e.date)}${e.note ? ' · ' + esc(e.note) : ''}</div></div><span class="cd">${countdown(p.daysLeft)}</span></div>
+    ${p.cards.length ? `<div class="bar" style="height:10px;margin-top:12px"><i style="width:${pct}%;background:var(--c)"></i></div>
+    <div class="exam-stats"><span><b>${p.learned}</b> gut gelernt</span><span><b>${p.inWork}</b> in Arbeit</span><span><b>${p.unseen}</b> neu</span></div>` : ''}
+    <p class="small" style="margin:10px 0 6px">${status}</p>
+    <div class="chips-row">${decks.map(d => `<span class="tchip">${esc(d.name)}</span>`).join('')}${(e.topics || []).map(t => `<span class="tchip">📐 ${esc(topicName(t))}</span>`).join('')}</div>
+    ${!p.isExamDay ? `<details class="days"><summary>Plan bis zur ${esc(EXAM_TYPES[e.type] || 'Schularbeit')} (${plural(p.days.length, 'Lerntag', 'Lerntage')})</summary><ul>${days}</ul></details>` : ''}
+    <div class="row" style="justify-content:flex-end;margin-top:8px"><a class="btn small" href="#/plan/bearbeiten/${e.id}">Bearbeiten</a><button class="btn small danger" data-act="deleteExam" data-id="${e.id}">Löschen</button></div>
+  </div>`;
+}
+
+function pastHTML(past) {
+  return `<details class="card" style="margin-top:18px"><summary class="muted">Vergangene (${past.length})</summary>
+    <div class="list" style="margin-top:10px;box-shadow:none">${past.map(e => `<div><span>${SUBJECTS[e.subject].icon} ${esc(examTitle(e))} · ${fmtDay(e.date)}</span><button class="btn small danger" data-act="deleteExam" data-id="${e.id}">✕</button></div>`).join('')}</div></details>`;
+}
+
+A.deleteExam = el => {
+  const e = examById(el.dataset.id);
+  if (!e || !confirm(`${examTitle(e)} am ${fmtDay(e.date)} aus dem Plan löschen? Die Karten bleiben erhalten.`)) return;
+  data.exams = data.exams.filter(x => x.id !== e.id); save(); renderPlan();
+};
+
+function renderExamForm(id) {
+  const existing = id ? examById(id) : null;
+  if (id && !existing) return go('#/plan');
+  const e = existing ? { ...existing, deckIds: [...existing.deckIds], topics: [...(existing.topics || [])] }
+    : { subject: 'mathe', type: 'sa', date: addDays(todayStr(), 14), deckIds: [], topics: [], weekend: true, note: '' };
+  setHeader(existing ? 'Schularbeit bearbeiten' : 'Schularbeit eintragen', '#/plan');
+  setFocus(true);
+  const draw = () => {
+    const s = SUBJECTS[e.subject];
+    document.documentElement.style.setProperty('--accent', s.color);
+    const decks = data.decks.filter(d => d.subject === e.subject);
+    view.innerHTML = `<form id="ef">
+      <div class="card">
+        <div class="field"><label>Fach</label><select class="input" name="subject">${[...new Set([...activeKeys(), e.subject])].map(k => [k, SUBJECTS[k]]).map(([k, x]) => `<option value="${k}" ${k === e.subject ? 'selected' : ''}>${x.icon} ${x.name}</option>`).join('')}</select></div>
+        <div class="row" style="gap:10px;align-items:flex-start">
+          <div class="field" style="flex:1"><label>Art</label><select class="input" name="type">${Object.entries(EXAM_TYPES).map(([k, v]) => `<option value="${k}" ${k === e.type ? 'selected' : ''}>${v}</option>`).join('')}</select></div>
+          <div class="field" style="flex:1"><label>Datum</label><input class="input" type="date" name="date" value="${e.date}" min="${addDays(todayStr(), 1)}" required></div>
+        </div>
+        <div class="field" style="margin:0"><label>Notiz (optional)</label><input class="input" name="note" value="${esc(e.note)}" placeholder="z. B. Lektion 4–6, Buch S. 40–58" maxlength="80"></div>
+      </div>
+      <h3 class="section-title">Welche Themen kommen?</h3>
+      ${decks.length ? `<div class="list">${decks.map(d => `<label class="li check"><span>${esc(d.name)} <span class="muted small">· ${plural(cardsOfDeck(d.id).length, 'Karte', 'Karten')}</span></span>
+        <input type="checkbox" name="deck" value="${d.id}" ${e.deckIds.includes(d.id) ? 'checked' : ''}></label>`).join('')}</div>`
+        : `<div class="card muted small">In ${s.name} gibt es noch keine Stapel.</div>`}
+      <p class="muted small">Neues Kapitel? <a href="#/fach/${e.subject}" style="color:var(--accent)">Lege dafür zuerst einen Stapel an</a> – z. B. per Foto aus dem Buch. Neue Karten in gewählten Stapeln kommen automatisch in den Plan.</p>
+      ${e.subject === 'mathe' ? `<h3 class="section-title">Mathe-Übungen</h3><div class="list">${TOPICS.map(t => `<label class="li check"><span>${t.icon} ${t.name}</span>
+        <input type="checkbox" name="topic" value="${t.id}" ${e.topics.includes(t.id) ? 'checked' : ''}></label>`).join('')}</div>
+        <p class="muted small">Jedes Thema kommt zweimal dran: einmal zum Üben, einmal zum Wiederholen.</p>` : ''}
+      <div class="list" style="margin-top:14px"><label class="li check"><span>Auch am Wochenende lernen</span><input type="checkbox" name="weekend" ${e.weekend !== false ? 'checked' : ''}></label></div>
+      <div id="efPreview"></div>
+      <div class="sticky-save"><button class="btn primary">${existing ? 'Speichern' : 'Lernplan erstellen'}</button></div>
+    </form>`;
+    const f = $('#ef');
+    const read = () => {
+      e.type = f.type.value; e.date = f.date.value; e.note = f.note.value.trim(); e.weekend = f.weekend.checked;
+      e.deckIds = [...f.querySelectorAll('input[name=deck]:checked')].map(i => i.value);
+      e.topics = [...f.querySelectorAll('input[name=topic]:checked')].map(i => i.value);
+    };
+    const preview = () => {
+      read();
+      const box = $('#efPreview');
+      if (!e.date || e.date <= todayStr()) { box.innerHTML = '<div class="feedback bad">Das Datum muss in der Zukunft liegen.</div>'; return; }
+      if (!e.deckIds.length && !e.topics.length) { box.innerHTML = ''; return; }
+      const p = computePlan({ ...e, id: 'vorschau', createdDay: existing?.createdDay || todayStr() });
+      box.innerHTML = `<div class="feedback ${p.load === 'knapp' ? 'bad' : 'ok'}" style="font-weight:500">
+        ${plural(p.days.length, 'Lerntag', 'Lerntage')} · ${plural(p.cards.length, 'Karte', 'Karten')}${e.topics.length ? ` · ${plural(e.topics.length, 'Mathe-Thema', 'Mathe-Themen')}` : ''}<br>
+        ${p.unseen ? `Ca. <b>${p.newQuota} neue Karten pro Tag</b>${p.load === 'knapp' ? ' – das wird knapp! Früher anfangen oder Themen kürzen.' : p.load === 'viel' ? ' – machbar, wenn du dranbleibst.' : ' – gut machbar.'}` : 'Alle Karten schon einmal gelernt – es wird nur wiederholt.'}
+        ${p.days.length >= 3 ? '<br>Am Tag davor: 🎯 Generalprobe.' : ''}</div>`;
+    };
+    f.subject.addEventListener('change', () => { read(); e.subject = f.subject.value; e.deckIds = []; e.topics = []; draw(); });
+    f.addEventListener('change', e2 => { if (e2.target.name !== 'subject') preview(); });
+    preview();
+    f.addEventListener('submit', ev => {
+      ev.preventDefault(); read();
+      if (!e.date || e.date <= todayStr()) return toast('Bitte ein Datum in der Zukunft wählen.');
+      if (!e.deckIds.length && !e.topics.length) return toast('Wähle mindestens ein Thema aus.');
+      if (existing) Object.assign(existing, e);
+      else data.exams.push({ ...e, id: uid(), created: Date.now(), createdDay: todayStr() });
+      for (const c of data.cards) if (e.deckIds.includes(c.deckId)) capDueForExams(c);
+      save(); toast(existing ? 'Gespeichert' : '📅 Lernplan erstellt'); go('#/plan');
+    });
+  };
+  draw();
+}
+
+// Startseite: kleiner Block „Heute im Lernplan“
+function homePlanHTML() {
+  const { exams, open, minutes } = todayOverview();
+  if (!exams.length) return `<a class="due-banner" href="#/plan/neu"><span>📅 Schularbeit eintragen und Lernplan erstellen</span><b>→</b></a>`;
+  const next = exams[0], p = computePlan(next);
+  return `<a class="plan-banner" href="#/plan" style="--c:${SUBJECTS[next.subject].color}">
+    <div><b>📅 ${open.length ? `Heute im Lernplan: ${plural(open.length, 'Aufgabe', 'Aufgaben')}` : 'Lernplan für heute erledigt ✓'}</b>
+    <div class="muted small">${open.length ? `ca. ${Math.max(5, minutes)} Min. · ` : ''}${esc(examTitle(next))} ${countdown(p.daysLeft)}</div></div><b class="go">→</b></a>`;
+}
+
+
+/* ---------- Fächer verwalten ---------- */
+function renderSubjectManager() {
+  setHeader('Fächer', '#/');
+  const active = activeKeys();
+  const groups = {};
+  for (const [k, sub] of Object.entries(SUBJECTS)) (groups[sub.group || 'Eigene Fächer'] ||= []).push(k);
+  const row = k => {
+    const sub = SUBJECTS[k], lp = LP[k], on = active.includes(k);
+    const nCards = lp ? lp.decks.reduce((n, d) => n + d.cards.length, 0) : 0;
+    const info = [lp ? `Lehrplan hinterlegt · ${nCards} Lernkarten` : sub.custom ? 'Eigenes Fach' : '', sub.ab || ''].filter(Boolean).join(' · ');
+    return `<div class="subj-row ${on ? 'on' : ''}" style="--c:${sub.color}"><span class="ico">${sub.icon}</span>
+      <div class="info"><b>${esc(sub.name)}</b><small>${esc(info)}</small></div>
+      ${on ? `<a class="btn small" href="#/fach/${k}">Öffnen</a><button class="btn small ghost" data-act="subjRemove" data-key="${k}" aria-label="Ausblenden">✕</button>`
+        : `<button class="btn small primary" data-act="subjAdd" data-key="${k}">＋ Hinzufügen</button>`}</div>`;
+  };
+  view.innerHTML = `<p class="muted small" style="margin-top:4px">Füge deine Fächer hinzu – zu jedem Fach ist der österreichische Lehrplan (AHS-Oberstufe) mit fertigen Lernkarten hinterlegt. Ausgeblendete Fächer behalten ihre Karten.</p>
+    ${Object.entries(groups).map(([g, keys]) => `<h3 class="section-title">${esc(g)}</h3><div class="stack">${keys.map(row).join('')}</div>`).join('')}
+    <div class="footer-actions"><button class="btn primary" data-act="customSubject">＋ Eigenes Fach erstellen</button></div>
+    <p class="muted small center">Für Fächer, die nicht in der Liste sind – z. B. Wahlpflichtfächer.</p>`;
+}
+A.subjAdd = el => {
+  const k = el.dataset.key, keys = activeKeys();
+  if (!keys.includes(k)) keys.push(k);
+  setActive(keys);
+  let n = 0;
+  for (const def of LP[k]?.decks || []) n += addLehrplanDeck(k, def);
+  save();
+  toast(`${SUBJECTS[k].icon} ${SUBJECTS[k].name} hinzugefügt${n ? ` · ${n} Lernkarten` : ''}`);
+  renderSubjectManager();
+};
+A.subjRemove = el => {
+  const k = el.dataset.key, sub = SUBJECTS[k];
+  const n = cardsOfSubject(k).length;
+  if (sub.custom) {
+    modal(`<h2>${sub.icon} ${esc(sub.name)}</h2><p>Was möchtest du tun?</p>
+      <div class="stack"><button class="btn" data-act="subjHide" data-key="${k}">Nur ausblenden (Karten bleiben)</button>
+      <button class="btn danger" data-act="subjDelete" data-key="${k}">Fach mit ${plural(n, 'Karte', 'Karten')} löschen</button>
+      <button class="btn ghost" data-close>Abbrechen</button></div>`);
+    return;
+  }
+  if (!confirm(`${sub.name} ausblenden? ${n ? `Deine ${plural(n, 'Karte', 'Karten')} bleiben gespeichert – ` : ''}du kannst das Fach jederzeit wieder hinzufügen.`)) return;
+  setActive(activeKeys().filter(x => x !== k));
+  renderSubjectManager();
+};
+A.subjHide = el => { setActive(activeKeys().filter(x => x !== el.dataset.key)); el.closest('.modal-bg').remove(); renderSubjectManager(); };
+A.subjDelete = el => {
+  const k = el.dataset.key;
+  if (!confirm('Fach mit allen Stapeln, Karten und Schularbeiten wirklich löschen? Das kann man nicht rückgängig machen.')) return;
+  const deckIds = new Set(data.decks.filter(d => d.subject === k).map(d => d.id));
+  data.cards = data.cards.filter(c => !deckIds.has(c.deckId));
+  data.decks = data.decks.filter(d => d.subject !== k);
+  data.exams = data.exams.filter(e => e.subject !== k);
+  data.customSubjects = data.customSubjects.filter(c => c.key !== k);
+  setActive(activeKeys().filter(x => x !== k));
+  refreshSubjects();
+  el.closest('.modal-bg').remove(); toast('Fach gelöscht'); renderSubjectManager();
+};
+
+const CUSTOM_ICONS = ['📘', '📗', '📕', '📙', '🔬', '🌱', '💡', '🎭', '🗺️', '⚖️', '💼', '🍳', '🧵', '🎹', '🧩', '✏️'];
+const CUSTOM_COLORS = ['#5b5bd6', '#0ea5e9', '#16a34a', '#f59e0b', '#ef4444', '#ec4899', '#8b5cf6', '#14b8a6', '#64748b', '#a16207'];
+const LANGS = { '': 'Keine Fremdsprache', eng: 'Englisch', fra: 'Französisch', spa: 'Spanisch', ita: 'Italienisch', lat: 'Latein', rus: 'Russisch', deu: 'Andere Sprache' };
+A.customSubject = () => {
+  modal(`<h2>Eigenes Fach</h2>
+    <form id="f"><div class="field"><label>Name</label><input class="input" name="name" required maxlength="30" placeholder="z. B. Wirtschaftskunde"></div>
+    <div class="field"><label>Symbol</label><div class="pick">${CUSTOM_ICONS.map((i, n) => `<label><input type="radio" name="icon" value="${i}" ${n === 0 ? 'checked' : ''}><span>${i}</span></label>`).join('')}</div></div>
+    <div class="field"><label>Farbe</label><div class="pick">${CUSTOM_COLORS.map((c, n) => `<label><input type="radio" name="color" value="${c}" ${n === 0 ? 'checked' : ''}><span class="dot" style="background:${c}"></span></label>`).join('')}</div></div>
+    <div class="field"><label>Sprache (für Vokabeln und Texterkennung)</label><select class="input" name="lang">${Object.entries(LANGS).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div>
+    <div class="row"><button type="button" class="btn ghost" data-close>Abbrechen</button><button class="btn primary">Erstellen</button></div></form>`,
+  (m, close) => {
+    $('#f', m).addEventListener('submit', e => {
+      e.preventDefault();
+      const fd = new FormData(e.target), name = fd.get('name').trim(), lang = fd.get('lang');
+      if (!name) return;
+      const key = 'c_' + uid();
+      data.customSubjects = data.customSubjects || [];
+      data.customSubjects.push({ key, name, icon: fd.get('icon'), color: fd.get('color'), custom: true, group: 'Eigene Fächer',
+        lang: lang && lang !== 'deu' ? `${lang}+deu` : 'deu', foreign: lang ? name : null });
+      refreshSubjects();
+      setActive([...activeKeys(), key]);
+      close(); toast(`${fd.get('icon')} ${name} erstellt`); go('#/fach/' + key);
+    });
+  });
+};
+
+/* ---------- Erfolge ---------- */
+function renderAchievements() {
+  setHeader('Erfolge');
+  const st = data.stats, lv = levelInfo(st.xp), streak = currentStreak();
+  const acc = st.totalAnswers ? Math.round(st.totalCorrect / st.totalAnswers * 100) : 0;
+  const days = Array.from({ length: 14 }, (_, i) => addDays(todayStr(), i - 13));
+  const max = Math.max(data.settings.goal, ...days.map(d => st.days[d] || 0));
+  const wd = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
+  view.innerHTML = `
+    <div class="card level-card"><div class="level-num">${lv.level}</div><div style="flex:1">
+      <h2 style="margin:0">Level ${lv.level}</h2><div class="muted small">${st.xp} XP · noch ${lv.to - st.xp} XP bis Level ${lv.level + 1}</div>
+      <div class="bar" style="height:10px"><i style="width:${Math.round(lv.progress * 100)}%;background:linear-gradient(90deg,#f59e0b,#ef4444)"></i></div></div></div>
+    <div class="stats-row" style="margin-top:12px">
+      <div class="stat"><b>🔥 ${streak}</b><span>Streak (Rekord ${st.bestStreak})</span></div>
+      <div class="stat"><b>${st.totalCorrect}</b><span>richtige Antworten</span></div>
+      <div class="stat"><b>${acc} %</b><span>Trefferquote</span></div></div>
+    <h3 class="section-title">Letzte 14 Tage</h3>
+    <div class="card"><div class="week">${days.map(d => {
+      const n = st.days[d] || 0, dt = new Date(d + 'T12:00');
+      return `<div title="${n} Antworten"><i class="${n >= data.settings.goal ? 'goal' : n ? 'some' : ''}" style="height:${Math.max(4, n / max * 80)}px"></i>${wd[dt.getDay()]}</div>`;
+    }).join('')}</div><p class="muted small" style="margin:8px 0 0">Dunkle Balken = Tagesziel (${data.settings.goal} Antworten) erreicht.</p></div>
+    <h3 class="section-title">Abzeichen (${Object.keys(data.badges).length}/${BADGES.length})</h3>
+    <div class="badges">${BADGES.map(b => `<div class="badge ${data.badges[b.id] ? '' : 'locked'}"><div class="i">${b.icon}</div><b>${b.name}</b><span>${b.desc}</span></div>`).join('')}</div>`;
+}
+
+/* ---------- Einstellungen ---------- */
+function renderSettings() {
+  setHeader('Mehr');
+  const s = data.settings;
+  view.innerHTML = `
+    <h3 class="section-title" style="margin-top:8px">Profil</h3>
+    <div class="card"><div class="field"><label>Dein Name</label><input class="input" id="setName" value="${esc(s.name)}" placeholder="Wie soll die App dich nennen?" maxlength="30"></div>
+      <div class="field" style="margin:0"><label>Tagesziel</label><select class="input" id="setGoal">${[10, 20, 30, 50, 80].map(n => `<option value="${n}" ${n === s.goal ? 'selected' : ''}>${n} Antworten pro Tag</option>`).join('')}</select></div></div>
+    <h3 class="section-title">Sicherung</h3>
+    <p class="muted small" style="margin-top:0">Alle Karten sind nur auf diesem Gerät gespeichert. Mach ab und zu eine Sicherung – damit kannst du sie auch auf ein anderes Gerät übertragen.${s.lastBackup ? ` Letzte Sicherung: ${new Date(s.lastBackup + 'T12:00').toLocaleDateString('de-AT')}.` : ''}</p>
+    <div class="list">
+      <button class="li" data-act="exportData"><span>💾 Sicherung speichern</span><span class="muted">›</span></button>
+      <label class="li" style="cursor:pointer"><span>📂 Sicherung laden</span><span class="muted">›</span><input type="file" accept=".json,application/json" id="impFile" hidden></label>
+    </div>
+    <h3 class="section-title">Info</h3>
+    <div class="list">
+      <div><span>Karten insgesamt</span><b>${data.cards.length}</b></div>
+      <div><span>Stapel</span><b>${data.decks.length}</b></div>
+      <label class="li check"><span>✏️ Stift-Modus für Mathe<br><span class="muted small">Rechenblatt zum Schreiben + Antwort per Handschrift</span></span><input type="checkbox" id="setPen" ${penMode() ? 'checked' : ''}></label>
+      <a class="li" href="#/faecher"><span>📚 Fächer verwalten</span><span class="muted">${activeKeys().length} aktiv ›</span></a>
+      <button class="li" data-act="installHelp"><span>📲 App auf dem Home-Bildschirm</span><span class="muted">›</span></button>
+    </div>
+    <div class="footer-actions"><button class="btn small danger" data-act="resetAll">Alle Daten löschen</button></div>
+    <p class="center muted small">Lernbox · läuft komplett offline auf deinem Gerät</p>`;
+  $('#setName').addEventListener('change', e => { s.name = e.target.value.trim(); save(); toast('Gespeichert', 1200); });
+  $('#setPen').addEventListener('change', e => { data.settings.penMode = e.target.checked; save(); toast(`Stift-Modus ${e.target.checked ? 'an' : 'aus'}`, 1200); });
+  $('#setGoal').addEventListener('change', e => { s.goal = +e.target.value; save(); toast('Tagesziel geändert', 1200); });
+  $('#impFile').addEventListener('change', async e => {
+    const f = e.target.files[0];
+    if (!f) return;
+    if (!confirm('Sicherung laden? Die aktuellen Daten auf diesem Gerät werden dabei ersetzt.')) return;
+    try { importJSON(await f.text()); refreshSubjects(); toast('✓ Sicherung geladen'); go('#/'); }
+    catch (err) { toast(err.message || 'Die Datei konnte nicht gelesen werden.', 4000); }
+  });
+}
+A.exportData = async () => {
+  const name = `lernbox-sicherung-${todayStr()}.json`;
+  const file = new File([exportJSON()], name, { type: 'application/json' });
+  data.settings.lastBackup = todayStr(); save();
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: 'Lernbox-Sicherung' }); return; }
+    catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const url = URL.createObjectURL(file), a = document.createElement('a');
+  a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 3000);
+};
+A.installHelp = () => modal(`<h2>📲 Als App installieren</h2>
+  <div class="card"><b>iPad / iPhone (Safari)</b><ol style="margin:8px 0 0;padding-left:20px"><li>Tippe auf <b>Teilen</b> (□↑)</li><li>Wähle <b>„Zum Home-Bildschirm“</b></li><li>Tippe auf <b>Hinzufügen</b></li></ol></div>
+  <div class="card" style="margin-top:10px"><b>Android (Chrome)</b><ol style="margin:8px 0 0;padding-left:20px"><li>Tippe oben rechts auf <b>⋮</b></li><li>Wähle <b>„App installieren“</b> oder <b>„Zum Startbildschirm hinzufügen“</b></li></ol></div>
+  <div class="row" style="margin-top:14px"><button class="btn primary" data-close>Alles klar</button></div>`);
+A.resetAll = () => {
+  if (!confirm('Wirklich ALLE Karten, Stapel und Erfolge löschen? Das kann man nicht rückgängig machen.')) return;
+  if (!confirm('Ganz sicher? Mach vorher am besten eine Sicherung.')) return;
+  resetAll(); refreshSubjects(); toast('Alle Daten gelöscht'); go('#/');
+};
+
+/* ---------- Tastatur (iPad mit Tastatur, PC) ---------- */
+document.addEventListener('keydown', e => {
+  if (!S || S.kind !== 'learn' || e.target.closest('input, textarea')) return;
+  if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); A.flip(); }
+  else if (S.flipped && (e.key === 'ArrowLeft' || e.key === '1')) learnAnswer(false);
+  else if (S.flipped && (e.key === 'ArrowRight' || e.key === '2')) learnAnswer(true);
+});
+
+/* ---------- Start ---------- */
+window.addEventListener('hashchange', route);
+route();
+navigator.storage?.persist?.().catch(() => {});
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
+  navigator.serviceWorker.register('sw.js').catch(e => console.warn('Service Worker:', e));
+}

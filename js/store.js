@@ -1,0 +1,137 @@
+// Datenspeicher: alles bleibt lokal auf dem Gerät (localStorage).
+const KEY = 'lernbox-v1';
+
+function defaults() {
+  return {
+    version: 1,
+    decks: [],
+    exams: [],
+    customSubjects: [],
+    mathLog: {},
+    planDone: {},
+    cards: [],
+    stats: {
+      xp: 0, streak: 0, bestStreak: 0, lastGoalDay: null, days: {}, subjects: {},
+      totalAnswers: 0, totalCorrect: 0, mathCorrect: 0, quizPerfect: 0, photoImports: 0,
+    },
+    badges: {},
+    settings: { name: '', goal: 20, hideInstallHint: false, lastBackup: null },
+  };
+}
+
+function merge(base, loaded) {
+  const out = { ...base, ...loaded };
+  for (const k of ['stats', 'settings', 'badges', 'mathLog', 'planDone']) out[k] = { ...base[k], ...(loaded[k] || {}) };
+  out.decks = Array.isArray(loaded.decks) ? loaded.decks : [];
+  out.cards = Array.isArray(loaded.cards) ? loaded.cards : [];
+  out.exams = Array.isArray(loaded.exams) ? loaded.exams : [];
+  out.customSubjects = Array.isArray(loaded.customSubjects) ? loaded.customSubjects : [];
+  return out;
+}
+
+function load() {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw) return merge(defaults(), JSON.parse(raw));
+  } catch (e) { console.warn('Daten konnten nicht geladen werden', e); }
+  return defaults();
+}
+
+export const data = load();
+
+export function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(data)); }
+  catch (e) { alert('Speichern fehlgeschlagen – ist der Speicher voll?'); }
+}
+
+export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+const pad = n => String(n).padStart(2, '0');
+export const dateStr = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+export const todayStr = () => dateStr(new Date());
+export function addDays(str, n) {
+  const [y, m, d] = str.split('-').map(Number);
+  return dateStr(new Date(y, m - 1, d + n));
+}
+
+// Level: Level L braucht 100·L·(L−1)/2 XP  (L2 = 100, L3 = 300, L4 = 600 …)
+export function levelInfo(xp) {
+  let level = 1;
+  while (xp >= 50 * (level + 1) * level) level++;
+  const from = 50 * level * (level - 1), to = 50 * (level + 1) * level;
+  return { level, from, to, progress: (xp - from) / (to - from) };
+}
+
+export function currentStreak() {
+  const s = data.stats, t = todayStr();
+  return (s.lastGoalDay === t || s.lastGoalDay === addDays(t, -1)) ? s.streak : 0;
+}
+
+export const BADGES = [
+  { id: 'start', icon: '🌱', name: 'Erster Schritt', desc: 'Die erste Frage beantwortet', test: s => s.totalAnswers >= 1 },
+  { id: 'streak3', icon: '🔥', name: 'Am Ball', desc: '3 Tage Tagesziel in Folge', test: s => s.bestStreak >= 3 },
+  { id: 'streak7', icon: '🚀', name: 'Volle Woche', desc: '7 Tage Tagesziel in Folge', test: s => s.bestStreak >= 7 },
+  { id: 'streak30', icon: '👑', name: 'Unaufhaltsam', desc: '30 Tage Tagesziel in Folge', test: s => s.bestStreak >= 30 },
+  { id: 'r100', icon: '💪', name: 'Hundert!', desc: '100 richtige Antworten', test: s => s.totalCorrect >= 100 },
+  { id: 'r1000', icon: '🏔️', name: 'Gipfelsturm', desc: '1000 richtige Antworten', test: s => s.totalCorrect >= 1000 },
+  { id: 'm25', icon: '🧮', name: 'Rechenprofi', desc: '25 Mathe-Aufgaben richtig', test: s => s.mathCorrect >= 25 },
+  { id: 'm100', icon: '📐', name: 'Mathe-Ass', desc: '100 Mathe-Aufgaben richtig', test: s => s.mathCorrect >= 100 },
+  { id: 'quiz', icon: '🎯', name: 'Volltreffer', desc: 'Ein Quiz ohne Fehler', test: s => s.quizPerfect >= 1 },
+  { id: 'foto', icon: '📸', name: 'Schnappschuss', desc: 'Karten aus einem Foto erstellt', test: s => s.photoImports >= 1 },
+  { id: 'meister', icon: '🧠', name: 'Gedächtnis-Profi', desc: '50 Karten ganz sicher gelernt', test: (s, d) => d.cards.filter(c => c.box >= 5).length >= 50 },
+  { id: 'alle', icon: '🌈', name: 'Allrounder', desc: 'In 5 verschiedenen Fächern gelernt', test: s => Object.values(s.subjects).filter(n => n > 0).length >= 5 },
+  { id: 'lvl5', icon: '⭐', name: 'Level 5', desc: 'Level 5 erreicht', test: s => levelInfo(s.xp).level >= 5 },
+  { id: 'lvl10', icon: '🌟', name: 'Level 10', desc: 'Level 10 erreicht', test: s => levelInfo(s.xp).level >= 10 },
+];
+
+export function checkBadges() {
+  const fresh = [];
+  for (const b of BADGES) {
+    if (!data.badges[b.id] && b.test(data.stats, data)) { data.badges[b.id] = todayStr(); fresh.push(b); }
+  }
+  return fresh;
+}
+
+// Jede beantwortete Frage geht hier durch: XP, Tagesziel, Streak, Abzeichen.
+export function recordAnswer(ok, subject, kind = 'card') {
+  const st = data.stats, t = todayStr();
+  const before = levelInfo(st.xp).level;
+  const xp = ok ? (kind === 'math' ? 15 : 10) : 2;
+  st.xp += xp;
+  st.totalAnswers++;
+  if (ok) { st.totalCorrect++; if (kind === 'math') st.mathCorrect++; }
+  st.days[t] = (st.days[t] || 0) + 1;
+  if (subject) st.subjects[subject] = (st.subjects[subject] || 0) + 1;
+  let goalReached = false;
+  if (st.days[t] >= data.settings.goal && st.lastGoalDay !== t) {
+    st.streak = st.lastGoalDay === addDays(t, -1) ? st.streak + 1 : 1;
+    st.bestStreak = Math.max(st.bestStreak, st.streak);
+    st.lastGoalDay = t;
+    goalReached = true;
+  }
+  const after = levelInfo(st.xp).level;
+  const badges = checkBadges();
+  save();
+  return { xp, goalReached, levelUp: after > before ? after : 0, badges };
+}
+
+export function exportJSON() {
+  return JSON.stringify({ app: 'lernbox', exported: new Date().toISOString(), ...data }, null, 1);
+}
+
+export function importJSON(text) {
+  const parsed = JSON.parse(text);
+  if (!parsed || !Array.isArray(parsed.cards) || !Array.isArray(parsed.decks)) throw new Error('Das ist keine Lernbox-Sicherung.');
+  const merged = merge(defaults(), parsed);
+  delete merged.app; delete merged.exported;
+  for (const k of Object.keys(data)) delete data[k];
+  Object.assign(data, merged);
+  save();
+}
+
+export function resetAll() {
+  const fresh = defaults();
+  for (const k of Object.keys(data)) delete data[k];
+  Object.assign(data, fresh);
+  save();
+}
