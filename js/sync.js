@@ -148,6 +148,8 @@ export function mergeData(a, b) {
     for (const o of [...x, ...y].filter(o => o && !deleted[o.id]).sort(byId)) m.set(o.id, m.has(o.id) ? better(m.get(o.id), o, v => [v.upd || 0]) : o);
     return [...m.values()];
   };
+  const customVerbs = unionById(a.customVerbs, b.customVerbs), petBuys = unionById(a.petBuys, b.petBuys), petFeeds = unionById(a.petFeeds, b.petFeeds);
+  const goals = mergeMax(a.goals, b.goals);
   const todos = unionById(a.todos, b.todos), grades = unionById(a.grades, b.grades), tests = unionById(a.tests, b.tests);
   const timetable = a.timetable && b.timetable ? better(a.timetable, b.timetable, v => [v.upd || 0]) : (a.timetable || b.timetable || null);
   const challengesDone = {};
@@ -192,7 +194,7 @@ export function mergeData(a, b) {
   return {
     ...b, ...a,
     decks: [...decks.values()], cards: [...cards.values()], exams: [...exams.values()], customSubjects: [...customs.values()],
-    stats, badges, mathLog, mathStats, settings, history, todos, grades, tests, timetable, challengesDone: sortObj(challengesDone),
+    stats, badges, mathLog, mathStats, settings, history, todos, grades, tests, timetable, customVerbs, petBuys, petFeeds, goals, challengesDone: sortObj(challengesDone),
     planDone: { ...(b.planDone || {}), ...(a.planDone || {}) },
     deleted,
   };

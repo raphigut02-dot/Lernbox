@@ -1,5 +1,5 @@
 // Wochen-Challenges: jede Woche drei Aufgaben, Fortschritt aus dem Lernverlauf, Belohnung je 100 XP.
-import { data, todayStr, addDays } from './store.js';
+import { data, todayStr, addDays, goalFor } from './store.js';
 
 export const CHALLENGE_XP = 100;
 
@@ -38,7 +38,7 @@ export function weekStats(k = weekKey()) {
     const d = addDays(k, i), h = data.history[d];
     const n = h?.a || data.stats.days[d] || 0;
     if (n) w.activeDays++;
-    if (n >= data.settings.goal) w.goalDays++;
+    if (n >= goalFor(d)) w.goalDays++;
     if (!h) { w.a += n; continue; }
     for (const f of ['a', 'c', 't', 'ms', 'hear', 'conj', 'time']) w[f] += h[f] || 0;
     for (const [s, v] of Object.entries(h.s || {})) if (v.a) subs.add(s);

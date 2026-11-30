@@ -1,4 +1,4 @@
-import { totalXP, bonusXP } from './store.js';
+import { totalXP, bonusXP, goalFor } from './store.js';
 import { data, save, uid, todayStr, addDays, recordAnswer, levelInfo, BADGES, currentStreak, exportJSON, importJSON, resetAll, checkBadges } from './store.js';
 import { isDue, applyAnswer, newCard, MAX_BOX } from './srs.js';
 import { TOPICS, checkNumber } from './mathgen.js';
@@ -7,10 +7,10 @@ import { EXPLAIN, explainKey } from './erklaerung.js';
 import { speak, langFor, canSpeak } from './speech.js';
 import { wikiTerm, wikiSearch, wikiSummary } from './wiki.js';
 import { hostSync, joinSync, errorText } from './sync.js';
-import { frTask, laTask, FR_TENSES, LA_TENSES } from './konjugation.js';
+import { frTask, laTask, FR_TENSES, LA_TENSES, frGenerate, laGenerate, LA_KLASSEN } from './konjugation.js';
 import { pickEvents, yearText } from './zeitstrahl.js';
 import { challengeStatus, claimChallenges, weekKey, CHALLENGE_XP } from './challenges.js';
-import { SPECIES, ACCESSORIES, petState, petMood } from './pet.js';
+import { SPECIES, ACCESSORIES, petState, petMood, SHOP_ACC, BACKGROUNDS, FOOD } from './pet.js';
 import { recognizeImage, parseVocab, splitSentences, tokenize, wordCore, suggestClozes } from './ocr.js';
 import { LEHRPLAN, LEHRPLAN_QUELLE } from './lehrplan.js';
 import { CATALOG, DEFAULT_SUBJECTS, LEHRPLAN_EXTRA } from './faecher.js';
@@ -132,7 +132,8 @@ function handleEvents(ev) {
 /* ---------- Navigation ---------- */
 function route() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
-  const [p0, p1, p2] = parts;
+  const [p0, p1, p2, p3] = parts;
+  ensureTodayGoal();
   S?.pad?.destroy();
   S?.peer?.destroy();
   if (S?.timer) clearInterval(S.timer);
@@ -156,9 +157,9 @@ function route() {
     case 'probe': return startProbe(p1);
     case 'fehler': return renderErrors();
     case 'hoeren': return startHear(p1);
-    case 'verben': return startVerbs(p1);
+    case 'verben': return p2 === 'eigene' ? renderMyVerbs(p1) : p2 === 'neu' ? verbEditor(p1) : p2 === 'bearbeiten' ? verbEditor(p1, p3) : startVerbs(p1);
     case 'zeitstrahl': return startTimeline();
-    case 'haustier': return renderPet();
+    case 'haustier': return renderPet(p1 || '');
     case 'aufgaben': return renderTodos();
     case 'noten': return renderGrades();
     case 'stundenplan': return renderTimetable();
@@ -189,7 +190,7 @@ function greeting() {
 function renderHome() {
   checkChallengeRewards();
   setHeader('Lernbox');
-  const t = data.stats.days[todayStr()] || 0, goal = data.settings.goal;
+  const t = data.stats.days[todayStr()] || 0, goal = goalToday();
   const lv = levelInfo(totalXP()), streak = currentStreak();
   const dueAll = data.cards.filter(isReview).length;
   const name = data.settings.name;
@@ -210,6 +211,7 @@ function renderHome() {
       </div>
       <div class="ring" style="--p:${Math.min(1, t / goal)}"><span>${t}/${goal}</span></div>
     </section>
+    ${data.goalWhy?.date === todayStr() ? `<p class="goal-why">🎯 Tagesziel heute: <b>${goal} Antworten</b> – wegen: ${esc(data.goalWhy.text)}</p>` : ''}
     ${data.decks.length ? homePlanHTML() : ''}
     ${homeTodosHTML()}
     ${homeTomorrowHTML()}
@@ -1565,20 +1567,23 @@ function startVerbs(k) {
   setHeader(k === 'franz' ? 'Verben: Französisch' : 'Verben: Latein', '#/fach/' + k, SUBJECTS[k].color);
   setFocus(true);
   const all = Object.keys(k === 'franz' ? FR_TENSES : LA_TENSES);
-  S = { kind: 'verbs', k, tenses: S?.kind === 'verbs' && S.k === k ? S.tenses : all, n: 0, total: 10, right: 0, xp: 0, back: '#/fach/' + k };
+  const prev = S?.kind === 'verbs' && S.k === k ? S : null;
+  S = { kind: 'verbs', k, tenses: prev ? prev.tenses : all, onlyMine: prev ? prev.onlyMine : false, n: 0, total: 10, right: 0, xp: 0, back: '#/fach/' + k };
   nextVerb();
 }
 function nextVerb() {
-  S.task = S.k === 'franz' ? frTask(S.tenses) : laTask(S.tenses);
+  const mine = myVerbs(S.k);
+  S.task = S.k === 'franz' ? frTask(S.tenses, mine, S.onlyMine) : laTask(S.tenses, mine, S.onlyMine);
   S.answered = false;
   renderVerb();
 }
 function renderVerb() {
   const t = S.task, pen = penMode(), names = S.k === 'franz' ? FR_TENSES : LA_TENSES;
   view.innerHTML = `${progressBar(S.n / S.total)}
-    <div class="chips-row" style="margin-bottom:10px">${Object.entries(names).map(([id, n]) => `<button class="tchip tense ${S.tenses.includes(id) ? 'on' : ''}" data-act="verbTense" data-v="${id}">${n}</button>`).join('')}</div>
+    <div class="chips-row" style="margin-bottom:8px">${Object.entries(names).map(([id, n]) => `<button class="tchip tense ${S.tenses.includes(id) ? 'on' : ''}" data-act="verbTense" data-v="${id}">${n}</button>`).join('')}</div>
+    <div class="row" style="margin-bottom:10px;gap:8px"><div class="segmented" style="margin:0;flex:1"><button data-act="verbOnly" data-v="0" class="${!S.onlyMine ? 'on' : ''}">Alle Verben</button><button data-act="verbOnly" data-v="1" class="${S.onlyMine ? 'on' : ''}" ${myVerbs(S.k).length ? '' : 'disabled'}>Nur meine (${myVerbs(S.k).length})</button></div><a class="btn small" href="#/verben/${S.k}/eigene">✏️ Meine</a></div>
     <div class="card verb-q"><div class="muted small">Aufgabe ${S.n + 1} von ${S.total}</div>
-      <div class="verb">${esc(t.verb)} <span class="muted">(${esc(t.meaning)})</span></div>
+      <div class="verb">${esc(t.verb)} <span class="muted">(${esc(t.meaning)})</span>${t.own ? ' <span class="tag new">meins</span>' : ''}</div>
       <div class="verb-meta"><span>${esc(t.tense)}</span><span>${esc(t.person)}</span></div></div>
     <form id="vf" style="margin-top:14px"><input class="input ${pen ? 'pen-in' : ''}" id="vi" placeholder="${S.k === 'franz' ? 'z. B. nous sommes allés' : 'Verbform'} …" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
       <div id="vfb"></div><div class="answer-row" id="vbtn"><button type="button" class="btn" data-act="verbSkip">Weiß nicht</button><button class="btn primary">Prüfen</button></div></form>`;
@@ -1676,37 +1681,96 @@ function challengesHTML(compact) {
     ${compact ? '' : '<p class="muted small" style="margin:8px 0 0">Jeden Montag gibt es drei neue Challenges.</p>'}</div>`;
 }
 
-/* ========== Lern-Haustier ========== */
+/* ========== Lern-Haustier (eigenes Menü) ========== */
 function petCardHTML() {
   const p = data.settings.pet;
   if (!p) return `<a class="pet-card" href="#/haustier"><span class="pet-emoji">🥚</span><div><b>Hol dir ein Lern-Haustier!</b><div class="muted small">Es wächst mit jedem Level.</div></div><b class="go">→</b></a>`;
-  const lv = levelInfo(totalXP()).level, st = petState(lv, p.species), [mood, moodText] = petMoodNow();
+  const lv = levelInfo(totalXP()).level, st = petState(lv, p.species), [mood] = petMoodNow();
   return `<a class="pet-card" href="#/haustier"><span class="pet-emoji">${st.emoji}${p.acc ? `<i class="acc">${p.acc}</i>` : ''}</span>
-    <div><b>${esc(p.name || st.stage)}</b> <span class="muted small">· ${st.stage}</span><div class="muted small">${mood} ${moodText}</div></div><b class="go">→</b></a>`;
+    <div><b>${esc(p.name || st.stage)}</b><div class="muted small">${mood} Freude ${petJoy()} % · 🪙 ${coins()}</div></div><b class="go">→</b></a>`;
 }
 function petMoodNow() {
-  const t = todayStr();
-  const lastDay = [...Object.keys(data.stats.days)].filter(d => data.stats.days[d] > 0 && d < t).sort().pop();
-  return petMood(data.stats.days[t] || 0, data.settings.goal, lastDay, t, addDays(t, -1));
+  const t = todayStr(), joy = petJoy();
+  const lastDay = Object.keys(data.stats.days).filter(d => data.stats.days[d] > 0 && d < t).sort().pop();
+  if (joy >= 70) return ['🥰', 'überglücklich'];
+  if (joy >= 35 && !(data.stats.days[t] >= goalToday())) return ['😊', 'satt und zufrieden'];
+  return petMood(data.stats.days[t] || 0, goalToday(), lastDay, t, addDays(t, -1));
 }
-function renderPet() {
-  setHeader('Lern-Haustier', '#/');
-  const p = data.settings.pet || { species: 'drache', name: '', acc: '' };
-  const lvl = levelInfo(totalXP()), st = petState(lvl.level, p.species), [mood, moodText] = petMoodNow();
-  view.innerHTML = `<div class="card center pet-big"><div class="pet-emoji xl bounce">${st.emoji}${p.acc ? `<i class="acc">${p.acc}</i>` : ''}</div>
-      <h2 style="margin:6px 0 0">${esc(p.name || st.stage)}</h2><p class="muted" style="margin:4px 0">${st.stage} · Level ${lvl.level}</p><p style="margin:4px 0">${mood} ${moodText}</p>
-      ${st.nextLevel ? `<p class="muted small">Nächste Stufe „${st.nextName}“ ab Level ${st.nextLevel} – noch ${Math.max(0, 50 * st.nextLevel * (st.nextLevel - 1) - totalXP())} XP</p>` : '<p class="muted small">Höchste Stufe erreicht! 🌟</p>'}</div>
-    <h3 class="section-title">Name</h3><input class="input" id="petName" value="${esc(p.name || '')}" placeholder="Gib deinem Haustier einen Namen" maxlength="20">
-    <h3 class="section-title">Art</h3><div class="pet-pick">${Object.entries(SPECIES).map(([k, sp]) => `<button class="btn ${p.species === k ? 'primary' : ''}" data-act="petSpecies" data-v="${k}">${petState(lvl.level, k).emoji} ${sp.name}</button>`).join('')}</div>
-    <h3 class="section-title">Zubehör</h3><div class="pet-pick">
-      <button class="btn ${!p.acc ? 'primary' : ''}" data-act="petAcc" data-v="">ohne</button>
-      ${ACCESSORIES.map(([l, e, n]) => lvl.level >= l ? `<button class="btn ${p.acc === e ? 'primary' : ''}" data-act="petAcc" data-v="${e}">${e} ${n}</button>` : `<button class="btn" disabled>🔒 ${n} (Level ${l})</button>`).join('')}</div>
-    <p class="muted small" style="margin-top:16px">Dein Haustier wächst, wenn du Level aufsteigst. Es wird nie krank oder traurig – höchstens schläfrig, wenn du länger nicht gelernt hast.</p>`;
-  $('#petName').addEventListener('change', e => { setPet({ name: e.target.value.trim() }); toast('Name gespeichert', 1200); });
+const setPet = patch => { data.settings.pet = { species: 'drache', name: '', acc: '', bg: 'wiese', ...(data.settings.pet || {}), ...patch }; save(); };
+const PET_TABS = [['', '🏠 Übersicht'], ['fuettern', '🍎 Füttern'], ['shop', '🛍️ Shop'], ['aussehen', '🎨 Aussehen']];
+
+function petScene(big = true) {
+  const p = data.settings.pet || { species: 'drache', bg: 'wiese' };
+  const lv = levelInfo(totalXP()).level, st = petState(lv, p.species);
+  const bg = BACKGROUNDS.find(b => b.id === (p.bg || 'wiese')) || BACKGROUNDS[0];
+  return `<div class="pet-scene" style="background:${bg.css}"><button class="pet-tap" data-act="petTap" aria-label="Streicheln"><span class="pet-emoji xl bounce">${st.emoji}${p.acc ? `<i class="acc">${p.acc}</i>` : ''}</span></button><div id="hearts"></div></div>`;
 }
-const setPet = patch => { data.settings.pet = { species: 'drache', name: '', acc: '', ...(data.settings.pet || {}), ...patch }; save(); };
-A.petSpecies = el => { setPet({ species: el.dataset.v }); renderPet(); };
-A.petAcc = el => { setPet({ acc: el.dataset.v }); renderPet(); };
+function renderPet(tab = '') {
+  setHeader('Haustier');
+  if (!data.settings.pet) setPet({});
+  const p = data.settings.pet, lvl = levelInfo(totalXP()), st = petState(lvl.level, p.species), [mood, moodText] = petMoodNow(), joy = petJoy();
+  const nav = `<div class="segmented subnav">${PET_TABS.map(([k, l]) => `<a href="#/haustier${k ? '/' + k : ''}" class="${k === tab ? 'on' : ''}">${l}</a>`).join('')}</div>`;
+  const head = `${petScene()}
+    <div class="pet-head"><div><h2 style="margin:0">${esc(p.name || st.stage)}</h2><div class="muted small">${st.stage} · Level ${lvl.level} · ${mood} ${moodText}</div></div><span class="coins">🪙 ${coins()}</span></div>
+    <div class="joy"><span>Freude</span><div class="bar"><i style="width:${joy}%"></i></div><b>${joy} %</b></div>`;
+  let body = '';
+  if (!tab) {
+    const stages = SPECIES[p.species].stages;
+    body = `<h3 class="section-title">Entwicklung</h3><div class="card evo">${stages.map(([l, e, n]) => `<div class="evo-step ${lvl.level >= l ? 'on' : ''}"><span>${lvl.level >= l ? e : '❔'}</span><small>${lvl.level >= l ? n : 'Level ' + l}</small></div>`).join('<i class="evo-arrow">→</i>')}</div>
+      ${st.nextLevel ? `<p class="muted small">Nächste Stufe ab Level ${st.nextLevel} – noch ${Math.max(0, 50 * st.nextLevel * (st.nextLevel - 1) - totalXP())} XP. Lernen bringt XP!</p>` : '<p class="muted small">Höchste Stufe erreicht! 🌟</p>'}
+      <h3 class="section-title">So verdienst du Lernmünzen 🪙</h3>
+      <div class="list"><div><span>Jede richtige Antwort</span><b>+1</b></div><div><span>Tagesziel geschafft</span><b>+10</b></div><div><span>Wochen-Challenge geschafft</span><b>+20</b></div><div><span>Abzeichen bekommen</span><b>+30</b></div></div>
+      <p class="muted small">Mit Münzen kannst du dein Haustier füttern (mehr Freude) und im Shop Zubehör und Hintergründe kaufen. Freude sinkt langsam, wenn du länger nicht lernst – dein Haustier wird aber nie krank.</p>`;
+  } else if (tab === 'fuettern') {
+    body = `<h3 class="section-title">Füttern</h3><div class="shop-grid">${FOOD.map(f => `<button class="shop-item" data-act="petFeed" data-id="${f.id}" ${coins() < f.price ? 'disabled' : ''}><span class="big">${f.e}</span><b>${f.n}</b><small>+${f.joy} Freude</small><span class="price">🪙 ${f.price}</span></button>`).join('')}</div>
+      <p class="muted small">Futter wirkt etwa 3 Tage lang. Zu wenig Münzen? Ein paar richtige Antworten und du hast wieder welche.</p>`;
+  } else if (tab === 'shop') {
+    body = `<h3 class="section-title">Zubehör</h3><div class="shop-grid">${SHOP_ACC.map(a => owns(a.id) ? `<button class="shop-item owned" data-act="petWear" data-v="${a.e}"><span class="big">${a.e}</span><b>${a.n}</b><span class="price">${p.acc === a.e ? '✓ angezogen' : 'gekauft – anziehen'}</span></button>`
+        : `<button class="shop-item" data-act="petBuy" data-id="${a.id}" ${coins() < a.price ? 'disabled' : ''}><span class="big">${a.e}</span><b>${a.n}</b><span class="price">🪙 ${a.price}</span></button>`).join('')}</div>
+      <h3 class="section-title">Hintergründe</h3><div class="shop-grid">${BACKGROUNDS.map(b => (b.price === 0 || owns(b.id)) ? `<button class="shop-item owned" data-act="petBg" data-v="${b.id}"><span class="bg-prev" style="background:${b.css}"></span><b>${b.n}</b><span class="price">${(p.bg || 'wiese') === b.id ? '✓ aktiv' : 'verwenden'}</span></button>`
+        : `<button class="shop-item" data-act="petBuy" data-id="${b.id}" ${coins() < b.price ? 'disabled' : ''}><span class="bg-prev" style="background:${b.css}"></span><b>${b.n}</b><span class="price">🪙 ${b.price}</span></button>`).join('')}</div>`;
+  } else {
+    body = `<h3 class="section-title">Name</h3><input class="input" id="petName" value="${esc(p.name || '')}" placeholder="Gib deinem Haustier einen Namen" maxlength="20">
+      <h3 class="section-title">Art</h3><div class="pet-pick">${Object.entries(SPECIES).map(([k, sp]) => `<button class="btn ${p.species === k ? 'primary' : ''}" data-act="petSpecies" data-v="${k}">${petState(lvl.level, k).emoji} ${sp.name}</button>`).join('')}</div>
+      <h3 class="section-title">Zubehör tragen</h3><div class="pet-pick">
+        <button class="btn ${!p.acc ? 'primary' : ''}" data-act="petWear" data-v="">ohne</button>
+        ${ACCESSORIES.map(([l, e, n]) => lvl.level >= l ? `<button class="btn ${p.acc === e ? 'primary' : ''}" data-act="petWear" data-v="${e}">${e} ${n}</button>` : `<button class="btn" disabled>🔒 ${n} (Level ${l})</button>`).join('')}
+        ${SHOP_ACC.filter(a => owns(a.id)).map(a => `<button class="btn ${p.acc === a.e ? 'primary' : ''}" data-act="petWear" data-v="${a.e}">${a.e} ${a.n}</button>`).join('')}</div>
+      <p class="muted small">Weiteres Zubehör gibt es im Shop oder ab einem höheren Level.</p>`;
+  }
+  view.innerHTML = nav + head + body;
+  $('#petName')?.addEventListener('change', e => { setPet({ name: e.target.value.trim() }); toast('Name gespeichert', 1200); renderPet(tab); });
+}
+const petTab = () => location.hash.split('/')[2] || '';
+A.petSpecies = el => { setPet({ species: el.dataset.v }); renderPet(petTab()); };
+A.petWear = el => { setPet({ acc: el.dataset.v }); renderPet(petTab()); };
+A.petBg = el => { setPet({ bg: el.dataset.v }); renderPet(petTab()); };
+A.petBuy = el => {
+  const it = [...SHOP_ACC, ...BACKGROUNDS].find(x => x.id === el.dataset.id);
+  if (!it || owns(it.id)) return;
+  if (coins() < it.price) return toast('Dafür fehlen dir noch Münzen – lern ein bisschen!');
+  data.petBuys = data.petBuys || [];
+  data.petBuys.push({ id: uid(), item: it.id, price: it.price, upd: Date.now() });
+  if (it.e) setPet({ acc: it.e }); else setPet({ bg: it.id });
+  save(); petHearts('🎉'); toast(`${it.e || '🖼️'} ${it.n} gekauft!`); renderPet('shop');
+};
+A.petFeed = el => {
+  const f = FOOD.find(x => x.id === el.dataset.id);
+  if (!f || coins() < f.price) return toast('Dafür fehlen dir noch Münzen.');
+  data.petFeeds = data.petFeeds || [];
+  data.petFeeds.push({ id: uid(), food: f.id, price: f.price, joy: f.joy, at: Date.now(), upd: Date.now() });
+  save(); renderPet('fuettern'); petHearts(f.e);
+};
+A.petTap = () => petHearts('💖');
+function petHearts(e) {
+  const box = $('#hearts');
+  if (!box) return;
+  for (let i = 0; i < 6; i++) {
+    const h = document.createElement('span'); h.className = 'heart'; h.textContent = e;
+    h.style.left = 30 + Math.random() * 40 + '%'; h.style.animationDelay = i * 0.12 + 's';
+    box.appendChild(h); setTimeout(() => h.remove(), 1800);
+  }
+}
 
 /* ========== Unterseiten-Navigation im Plan-Bereich ========== */
 const planNav = active => `<div class="segmented subnav">${[['plan', '📅 Lernplan'], ['aufgaben', '📝 Aufgaben'], ['noten', '🎓 Noten'], ['stundenplan', '🗓️ Stunden']]
@@ -1930,6 +1994,128 @@ function testsHTML() {
   return `<h3 class="section-title">Probe-Schularbeiten</h3><div class="list">${list.map(t => `<div class="li"><span><b>${SUBJECTS[t.subject]?.icon || ''} ${esc(t.title)}</b><span class="muted small" style="display:block">${fmtDay(t.date)} · ${t.right}/${t.total} richtig (${t.pct} %)</span></span><span class="grade-chip n${t.note}">${t.note}</span></div>`).join('')}</div>`;
 }
 
+/* ========== Eigene Verben ========== */
+const myVerbs = k => (data.customVerbs || []).filter(v => v.lang === k);
+const VERB_TENSES = k => (k === 'franz' ? FR_TENSES : LA_TENSES);
+A.verbOnly = el => { S.onlyMine = el.dataset.v === '1'; nextVerb(); };
+function renderMyVerbs(k) {
+  if (k !== 'franz' && k !== 'latein') return go('#/');
+  setHeader('Meine Verben', '#/verben/' + k, SUBJECTS[k].color);
+  const list = myVerbs(k).sort((a, b) => a.inf.localeCompare(b.inf));
+  const names = VERB_TENSES(k);
+  view.innerHTML = `<p class="muted small" style="margin-top:4px">Füge Verben aus deinem Unterricht dazu. Die Formen werden automatisch vorgeschlagen – du kannst jede Form korrigieren.</p>
+    <a class="btn primary" style="width:100%;margin:6px 0 14px" href="#/verben/${k}/neu">＋ Neues Verb</a>
+    ${list.length ? `<div class="list">${list.map(v => { const done = Object.keys(names).filter(t => v.forms?.[t]?.every(x => x && x.trim()));
+      return `<a class="li" href="#/verben/${k}/bearbeiten/${v.id}"><span><b>${esc(v.inf)}</b> <span class="muted">(${esc(v.de || '–')})</span><span class="muted small" style="display:block">${done.map(t => names[t]).join(' · ') || 'noch keine vollständigen Formen'}</span></span><span class="muted">›</span></a>`; }).join('')}</div>`
+      : '<div class="empty"><div class="big">🔤</div><p>Noch keine eigenen Verben.</p></div>'}
+    <a class="btn" style="width:100%;margin-top:14px" href="#/verben/${k}">🎯 Verben üben</a>`;
+}
+function verbEditor(k, id) {
+  if (k !== 'franz' && k !== 'latein') return go('#/');
+  const existing = id ? myVerbs(k).find(v => v.id === id) : null;
+  if (id && !existing) return go(`#/verben/${k}/eigene`);
+  setHeader(existing ? 'Verb bearbeiten' : 'Neues Verb', `#/verben/${k}/eigene`, SUBJECTS[k].color);
+  setFocus(true);
+  const v = existing ? JSON.parse(JSON.stringify(existing)) : { lang: k, inf: '', de: '', etre: false, first: '', perfect: '', passiv: true, forms: {} };
+  const names = VERB_TENSES(k), pers = k === 'franz' ? ['je', 'tu', 'il/elle', 'nous', 'vous', 'ils/elles'] : ['ich', 'du', 'er/sie/es', 'wir', 'ihr', 'sie'];
+  const draw = () => {
+    view.innerHTML = `<form id="ve"><div class="card">
+      <div class="field"><label>Infinitiv</label><input class="input" name="inf" value="${esc(v.inf)}" placeholder="${k === 'franz' ? 'z. B. manger' : 'z. B. videre'}" required autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+      <div class="field"><label>Bedeutung</label><input class="input" name="de" value="${esc(v.de)}" placeholder="${k === 'franz' ? 'essen' : 'sehen'}"></div>
+      ${k === 'franz' ? `<label class="li check" style="padding:6px 0"><span>Passé composé mit <b>être</b> (z. B. aller, partir, descendre)</span><input type="checkbox" name="etre" ${v.etre ? 'checked' : ''}></label>`
+        : `<div class="row" style="gap:10px;align-items:flex-start"><div class="field" style="flex:1"><label>1. Person Sg. Präsens</label><input class="input" name="first" value="${esc(v.first)}" placeholder="video" autocapitalize="off" spellcheck="false"></div>
+           <div class="field" style="flex:1"><label>1. Person Sg. Perfekt</label><input class="input" name="perfect" value="${esc(v.perfect)}" placeholder="vidi" autocapitalize="off" spellcheck="false"></div></div>
+           <label class="li check" style="padding:6px 0"><span>Hat ein Passiv</span><input type="checkbox" name="passiv" ${v.passiv !== false ? 'checked' : ''}></label>`}
+      <button type="button" class="btn small primary" data-act="verbGen" style="margin-top:6px">✨ Formen vorschlagen</button>
+      <p class="muted small" id="genInfo" style="margin:8px 0 0">${v.genInfo || ''}</p></div>
+      ${Object.entries(names).map(([t, n]) => `<h3 class="section-title">${n}</h3><div class="card form-grid">${pers.map((p, i) => `<label><span>${p}</span><input class="input" data-t="${t}" data-i="${i}" value="${esc(v.forms?.[t]?.[i] || '')}" autocomplete="off" autocapitalize="off" spellcheck="false"></label>`).join('')}</div>`).join('')}
+      <p class="muted small">Zeiten, die nicht vollständig ausgefüllt sind, werden beim Üben einfach weggelassen.${k === 'franz' ? ' Formen ohne Pronomen eintragen (z. B. „mange“, „suis allé“).' : ''}</p>
+      <div class="sticky-save"><button class="btn primary">Speichern</button></div>
+      ${existing ? '<div class="footer-actions"><button type="button" class="btn small danger" data-act="verbDelete">Verb löschen</button></div>' : ''}</form>`;
+    const f = $('#ve');
+    f.addEventListener('submit', e => { e.preventDefault(); read(); saveVerb(); });
+  };
+  const read = () => {
+    const f = $('#ve');
+    v.inf = f.inf.value.trim(); v.de = f.de.value.trim();
+    if (k === 'franz') v.etre = f.etre.checked; else { v.first = f.first.value.trim(); v.perfect = f.perfect.value.trim(); v.passiv = f.passiv.checked; }
+    v.forms = {};
+    f.querySelectorAll('input[data-t]').forEach(inp => { (v.forms[inp.dataset.t] ||= Array(6).fill(''))[+inp.dataset.i] = inp.value.trim(); });
+  };
+  const saveVerb = () => {
+    if (!v.inf) return toast('Bitte den Infinitiv eingeben.');
+    const ok = Object.keys(names).filter(t => v.forms[t]?.every(Boolean));
+    if (!ok.length) return toast('Füll mindestens eine Zeit vollständig aus – oder tippe auf „Formen vorschlagen“.');
+    const rec = { id: existing?.id || uid(), lang: k, inf: v.inf, de: v.de, etre: !!v.etre, first: v.first, perfect: v.perfect, passiv: v.passiv, forms: v.forms, upd: Date.now() };
+    data.customVerbs = (data.customVerbs || []).filter(x => x.id !== rec.id).concat(rec);
+    save(); toast(`✓ ${rec.inf} gespeichert`); go(`#/verben/${k}/eigene`);
+  };
+  A.verbGen = () => {
+    read();
+    if (!v.inf) return toast('Gib zuerst den Infinitiv ein.');
+    if (k === 'franz') {
+      const g = frGenerate(v.inf, { etre: v.etre });
+      if (!g.known) { v.genInfo = '⚠️ Endung nicht erkannt (nur -er, -ir, -re) – bitte die Formen selbst eintragen.'; }
+      else { v.forms = g.forms; v.genInfo = g.type === 'irr' ? '✓ Bekanntes unregelmäßiges Verb – Formen übernommen.' : `✓ Vorschlag nach dem Muster der -${g.type}-Verben${g.type === 'ir' ? ' (wie finir)' : g.type === 're' ? ' (wie vendre)' : ''}. Bei unregelmäßigen Verben bitte prüfen!`; }
+    } else {
+      const g = laGenerate(v.inf, v.first, v.perfect, undefined, v.passiv);
+      if (!g.cls) v.genInfo = '⚠️ Konjugation nicht erkannt – Infinitiv muss auf -are, -ere oder -ire enden.';
+      else { v.forms = g.forms; v.genInfo = g.cls === 'irr' ? '✓ Bekanntes unregelmäßiges Verb.' : `✓ ${LA_KLASSEN[g.cls]} erkannt.${v.perfect ? '' : ' Für das Perfekt fehlt die Perfektform (z. B. „vidi“).'} Bitte kurz prüfen!`; }
+    }
+    draw();
+  };
+  A.verbDelete = () => {
+    if (!confirm(`„${v.inf}“ löschen?`)) return;
+    markDeleted(existing.id); data.customVerbs = data.customVerbs.filter(x => x.id !== existing.id); save(); go(`#/verben/${k}/eigene`);
+  };
+  draw();
+}
+
+/* ========== Automatisches Tagesziel ========== */
+// Wird einmal pro Tag festgelegt: fällige Wiederholungen + Lernplan + bisheriges Tempo
+function ensureTodayGoal() {
+  const t = todayStr();
+  data.goals = data.goals || {};
+  if (data.goals[t]) return;
+  const parts = [];
+  const due = data.cards.filter(isReview).length;
+  if (due) parts.push(`${plural(due, 'Karte', 'Karten')} zum Wiederholen`);
+  let plan = 0, soon = null;
+  for (const e of upcomingExams()) {
+    const p = computePlan(e);
+    const n = p.newTodo * 2 + p.mathToday.length * 10 + (p.isEve ? Math.min(p.cards.length, 40) : 0);
+    if (n) { plan += n; parts.push(`Lernplan ${examTitle(e)}`); }
+    if (p.daysLeft > 0 && p.daysLeft <= 3) soon = soon || e;
+  }
+  const recent = Array.from({ length: 14 }, (_, i) => data.stats.days[addDays(t, -i - 1)] || 0).filter(Boolean);
+  const avg = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : 0;
+  let goal = Math.min(due, 60) + plan;
+  if (avg) goal = Math.max(goal, Math.round(avg * 0.7));
+  if (soon) { goal = Math.max(goal, 30); parts.push(`${examTitle(soon)} ${countdown(computePlan(soon).daysLeft)}`); }
+  goal = Math.min(80, Math.max(10, Math.round(goal / 5) * 5));
+  if (!parts.length) parts.push(avg ? 'dein Lerntempo der letzten Tage' : 'ein guter Start');
+  data.goals[t] = goal;
+  data.goalWhy = { date: t, text: parts.slice(0, 3).join(' · ') };
+  save();
+}
+const goalToday = () => goalFor(todayStr());
+
+/* ========== Haustier: Lernmünzen ========== */
+function coinsEarned() {
+  const goalDays = Object.entries(data.stats.days).filter(([d, n]) => n >= goalFor(d)).length;
+  const challenges = Object.values(data.challengesDone || {}).reduce((n, l) => n + l.length, 0);
+  return (data.stats.totalCorrect || 0) + goalDays * 10 + challenges * 20 + Object.keys(data.badges).length * 30;
+}
+const coinsSpent = () => (data.petBuys || []).reduce((n, b) => n + b.price, 0) + (data.petFeeds || []).reduce((n, f) => n + f.price, 0);
+const coins = () => Math.max(0, coinsEarned() - coinsSpent());
+const owns = id => (data.petBuys || []).some(b => b.item === id);
+function petJoy() {
+  const now = Date.now(), t = todayStr();
+  let j = (data.stats.days[t] || 0) >= goalToday() ? 30 : (data.stats.days[t] || 0) > 0 ? 15 : 0;
+  for (const f of data.petFeeds || []) { const age = (now - f.at) / 864e5; if (age < 3) j += f.joy * (1 - age / 3); }
+  return Math.min(100, Math.round(j));
+}
+
 /* ---------- Statistik ---------- */
 let statRange = 7; // 7, 30 oder 0 (= gesamt)
 const WD = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
@@ -2014,7 +2200,7 @@ A.statRange = el => { statRange = +el.dataset.v; renderAchievements(); };
 
 // Säulen pro Tag: richtig (grün) / falsch (rot), ältere Tage ohne Aufteilung grau, Linie = Tagesziel
 function historyChart(days) {
-  const goal = data.settings.goal;
+  const goal = goalToday();
   const vals = days.map(d => ({ d, ...dayData(d) }));
   const max = Math.max(goal, ...vals.map(v => v.a), 1);
   const H = 120;
@@ -2036,7 +2222,7 @@ function heatmap() {
   const weeks = 16, today = todayStr();
   const wdToday = (new Date(today + 'T12:00').getDay() + 6) % 7; // 0 = Montag
   const start = addDays(today, -(weeks - 1) * 7 - wdToday);
-  const goal = data.settings.goal;
+  const goal = goalToday();
   const level = n => (!n ? 0 : n < goal * 0.25 ? 1 : n < goal * 0.6 ? 2 : n < goal ? 3 : 4);
   let cells = '', total = 0, activeDays = 0;
   for (let w = 0; w < weeks; w++) {
@@ -2140,7 +2326,7 @@ function renderSettings() {
   view.innerHTML = `
     <h3 class="section-title" style="margin-top:8px">Profil</h3>
     <div class="card"><div class="field"><label>Dein Name</label><input class="input" id="setName" value="${esc(s.name)}" placeholder="Wie soll die App dich nennen?" maxlength="30"></div>
-      <div class="field" style="margin:0"><label>Tagesziel</label><select class="input" id="setGoal">${[10, 20, 30, 50, 80].map(n => `<option value="${n}" ${n === s.goal ? 'selected' : ''}>${n} Antworten pro Tag</option>`).join('')}</select></div></div>
+      <p class="muted small" style="margin:0">🎯 Das Tagesziel legt die App jeden Morgen automatisch fest – je nachdem, wie viel gerade ansteht (fällige Wiederholungen, Lernplan, nahe Schularbeiten). Heute: <b>${goalToday()} Antworten</b>.</p></div>
     <h3 class="section-title">Sicherung</h3>
     <p class="muted small" style="margin-top:0">Alle Karten sind nur auf diesem Gerät gespeichert. Mach ab und zu eine Sicherung – damit kannst du sie auch auf ein anderes Gerät übertragen.${s.lastBackup ? ` Letzte Sicherung: ${new Date(s.lastBackup + 'T12:00').toLocaleDateString('de-AT')}.` : ''}</p>
     <div class="list">
@@ -2164,7 +2350,6 @@ function renderSettings() {
   $('#setName').addEventListener('change', e => { s.name = e.target.value.trim(); save(); toast('Gespeichert', 1200); });
   $('#setSpeak')?.addEventListener('change', e => { data.settings.autoSpeak = e.target.checked; save(); if (e.target.checked) speak('Bonjour !', 'fr-FR'); });
   $('#setPen').addEventListener('change', e => { data.settings.penMode = e.target.checked; save(); toast(`Stift-Modus ${e.target.checked ? 'an' : 'aus'}`, 1200); });
-  $('#setGoal').addEventListener('change', e => { s.goal = +e.target.value; save(); toast('Tagesziel geändert', 1200); });
   $('#impFile').addEventListener('change', async e => {
     const f = e.target.files[0];
     if (!f) return;

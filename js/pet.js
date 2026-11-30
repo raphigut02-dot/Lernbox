@@ -20,3 +20,21 @@ export function petMood(todayAnswers, goal, lastDay, today, yesterday) {
   if (lastDay === yesterday) return ['👀', 'wartet schon auf dich'];
   return ['😴', 'schläft – lern etwas, um es zu wecken'];
 }
+
+// Shop & Futter (bezahlt mit Lernmünzen)
+export const SHOP_ACC = [
+  { id: 'blume', e: '🌼', n: 'Blume', price: 40 }, { id: 'schal', e: '🧣', n: 'Schal', price: 50 }, { id: 'kappe', e: '🧢', n: 'Kappe', price: 60 },
+  { id: 'kopfhoerer', e: '🎧', n: 'Kopfhörer', price: 80 }, { id: 'zylinder', e: '🎩', n: 'Zylinder', price: 100 }, { id: 'zauberstab', e: '🪄', n: 'Zauberstab', price: 120 },
+];
+export const BACKGROUNDS = [
+  { id: 'wiese', n: 'Wiese', css: 'linear-gradient(180deg,#bae6fd,#bbf7d0)', price: 0 },
+  { id: 'strand', n: 'Strand', css: 'linear-gradient(180deg,#93c5fd,#fde68a)', price: 80 },
+  { id: 'wald', n: 'Wald', css: 'linear-gradient(180deg,#d9f99d,#15803d)', price: 100 },
+  { id: 'nacht', n: 'Sternennacht', css: 'linear-gradient(180deg,#0f172a,#4c1d95)', price: 120 },
+  { id: 'burg', n: 'Burg', css: 'linear-gradient(180deg,#fde68a,#f97316)', price: 150 },
+  { id: 'weltall', n: 'Weltall', css: 'radial-gradient(circle at 30% 20%,#4338ca,#020617 70%)', price: 200 },
+];
+export const FOOD = [
+  { id: 'apfel', e: '🍎', n: 'Apfel', price: 5, joy: 10 }, { id: 'keks', e: '🍪', n: 'Keks', price: 10, joy: 20 },
+  { id: 'kuchen', e: '🍰', n: 'Kuchen', price: 25, joy: 45 }, { id: 'festmahl', e: '🍱', n: 'Festmahl', price: 50, joy: 100 },
+];

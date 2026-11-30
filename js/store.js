@@ -17,6 +17,10 @@ function defaults() {
     tests: [],
     timetable: null,
     challengesDone: {},
+    customVerbs: [],
+    petBuys: [],
+    petFeeds: [],
+    goals: {},
     cards: [],
     stats: {
       xp: 0, streak: 0, bestStreak: 0, lastGoalDay: null, days: {}, subjects: {},
@@ -29,12 +33,12 @@ function defaults() {
 
 function merge(base, loaded) {
   const out = { ...base, ...loaded };
-  for (const k of ['stats', 'settings', 'badges', 'mathLog', 'planDone', 'mathStats', 'deleted', 'history', 'challengesDone']) out[k] = { ...base[k], ...(loaded[k] || {}) };
+  for (const k of ['stats', 'settings', 'badges', 'mathLog', 'planDone', 'mathStats', 'deleted', 'history', 'challengesDone', 'goals']) out[k] = { ...base[k], ...(loaded[k] || {}) };
   out.decks = Array.isArray(loaded.decks) ? loaded.decks : [];
   out.cards = Array.isArray(loaded.cards) ? loaded.cards : [];
   out.exams = Array.isArray(loaded.exams) ? loaded.exams : [];
   out.customSubjects = Array.isArray(loaded.customSubjects) ? loaded.customSubjects : [];
-  for (const k of ['todos', 'grades', 'tests']) out[k] = Array.isArray(loaded[k]) ? loaded[k] : [];
+  for (const k of ['todos', 'grades', 'tests', 'customVerbs', 'petBuys', 'petFeeds']) out[k] = Array.isArray(loaded[k]) ? loaded[k] : [];
   return out;
 }
 
@@ -77,6 +81,8 @@ export function currentStreak() {
 }
 
 // Bonus-XP aus geschafften Wochen-Challenges (je 100 XP) – wird zu den Lern-XP addiert
+// Tagesziel eines Tages (wird automatisch festgelegt, siehe ensureTodayGoal in app.js)
+export const goalFor = d => data.goals?.[d] || data.settings.goal || 20;
 export const bonusXP = () => Object.values(data.challengesDone || {}).reduce((n, list) => n + list.length * 100, 0);
 export const totalXP = () => (data.stats.xp || 0) + bonusXP();
 
@@ -139,7 +145,7 @@ export function recordAnswer(ok, subject, kind = 'card', { helped = false, topic
   }
   if (subject) st.subjects[subject] = (st.subjects[subject] || 0) + 1;
   let goalReached = false;
-  if (st.days[t] >= data.settings.goal && st.lastGoalDay !== t) {
+  if (st.days[t] >= goalFor(t) && st.lastGoalDay !== t) {
     st.streak = st.lastGoalDay === addDays(t, -1) ? st.streak + 1 : 1;
     st.bestStreak = Math.max(st.bestStreak, st.streak);
     st.lastGoalDay = t;
