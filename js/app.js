@@ -6,6 +6,7 @@ import { makeCards, mathTopicsIn } from './unterlagen.js';
 import { data, save, uid, todayStr, addDays, recordAnswer, levelInfo, BADGES, currentStreak, exportJSON, importJSON, resetAll, checkBadges } from './store.js';
 import { isDue, applyAnswer, newCard, MAX_BOX } from './srs.js';
 import { TOPICS, checkNumber } from './mathgen.js';
+import { UEBUNGEN } from './uebungen.js';
 import { createPad } from './pad.js';
 import { EXPLAIN, explainKey } from './erklaerung.js';
 import { speak, langFor, canSpeak } from './speech.js';
@@ -32,6 +33,23 @@ refreshSubjects();
 const activeKeys = () => (data.settings.subjects || DEFAULT_SUBJECTS).filter(k => SUBJECTS[k]);
 const setActive = keys => { data.settings.subjects = keys; save(); };
 const LP = { ...LEHRPLAN, ...LEHRPLAN_EXTRA };
+// Übungsthemen: Mathe (mathgen.js) und die anderen Fächer (uebungen.js) – jede Aufgabe wird neu erzeugt
+const topicById = id => TOPICS.find(t => t.id === id) || UEBUNGEN.find(t => t.id === id);
+const topicSubject = id => UEBUNGEN.find(t => t.id === id)?.subject || 'mathe';
+const uebOf = k => (k === 'mathe' ? TOPICS : UEBUNGEN.filter(t => t.subject === k));
+const normAns = s => noAcc(String(s).toLowerCase()).replace(/[’`´]/g, "'").replace(/\s*\/\s*/g, '/').replace(/[.!?]+$/, '').replace(/\s+/g, ' ').trim();
+function checkInp(inp, v) {
+  if (!inp.text) return checkNumber(v, inp.answer, inp.tol);
+  if (!String(v).trim()) return null;
+  const n = normAns(v);
+  return [inp.answer, ...(inp.accept || [])].some(a => normAns(a) === n);
+}
+const isTextTask = t => !!t.choices || t.inputs.some(i => i.text);
+function taskInputsHTML(t, pen) {
+  if (t.choices) return `<div class="options ueb-opts">${t.choices.map((c, k) => `<button type="button" class="btn option" data-act="taskPick" data-k="${k}">${esc(c)}</button>`).join('')}</div><input type="hidden" name="a0">`;
+  return t.inputs.map((inp, i) => `<label class="math-in ${inp.text ? 'text' : ''}"><span>${inp.label}</span><input class="input" name="a${i}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" ${pen ? 'placeholder="✏️"' : ''}>${inp.unit ? `<em>${inp.unit}</em>` : ''}</label>`).join('');
+}
+const markChoices = (t, picked) => document.querySelectorAll('[data-act="taskPick"]').forEach(b => { b.disabled = true; if (b.textContent === t.inputs[0].answer) b.classList.add('right'); else if (b.textContent === picked) b.classList.add('wrong'); });
 const PRIMARY = '#5b5bd6';
 
 /* ---------- Hilfsfunktionen ---------- */
@@ -150,7 +168,7 @@ function route() {
   if (canSpeak()) speechSynthesis.cancel();
   S = null;
   setFocus(false);
-  const tab = !p0 ? 'start' : (p0 === 'fach' && p1 === 'mathe') || p0 === 'mathe' || p0 === 'funktionen' ? 'mathe' : ['aufgaben', 'noten', 'stundenplan', 'probe', 'rueckblick', 'unterlagen'].includes(p0) ? 'plan' : p0 === 'bericht' ? 'erfolge' : p0;
+  const tab = !p0 ? 'start' : (p0 === 'fach' && p1 === 'mathe') || (p0 === 'mathe' && topicSubject(p1) === 'mathe') || p0 === 'funktionen' ? 'mathe' : p0 === 'mathe' ? 'start' : ['aufgaben', 'noten', 'stundenplan', 'probe', 'rueckblick', 'unterlagen'].includes(p0) ? 'plan' : p0 === 'bericht' ? 'erfolge' : p0;
   document.querySelectorAll('.tabbar a').forEach(a => a.classList.toggle('active', a.dataset.tab === tab));
   window.scrollTo(0, 0);
   switch (p0) {
@@ -217,7 +235,7 @@ function renderHome() {
   const name = data.settings.name;
   const tiles = activeKeys().map(k => [k, SUBJECTS[k]]).map(([k, s]) => {
     const cards = cardsOfSubject(k), due = cards.filter(isReview).length;
-    const meta = k === 'mathe' ? `${TOPICS.length} Übungsthemen${cards.length ? ' · ' + plural(cards.length, 'Karte', 'Karten') : ''}` : cards.length ? plural(cards.length, 'Karte', 'Karten') : 'Noch leer';
+    const meta = uebOf(k).length ? `${uebOf(k).length} Übungsthemen${cards.length ? ' · ' + plural(cards.length, 'Karte', 'Karten') : ''}` : cards.length ? plural(cards.length, 'Karte', 'Karten') : 'Noch leer';
     return `<a class="subject" href="#/fach/${k}" style="--c:${s.color}">
       ${due ? `<span class="badge-due">${due}</span>` : ''}
       <span class="ico">${s.icon}</span><span class="name">${esc(s.name)}</span><span class="meta">${meta}</span></a>`;
@@ -317,6 +335,9 @@ function renderSubject(key) {
       <h3 class="section-title">Wiederholung Unterstufe</h3>
       <div class="topic-grid">${TOPICS.filter(t => !t.lp).map(topic).join('')}</div>
       <h3 class="section-title">Lernkarten (Formeln, Begriffe)</h3>` : ''}
+    ${key !== 'mathe' && uebOf(key).length ? `<h3 class="section-title">🏋️ Übungen – jede Aufgabe neu</h3>
+      <div class="topic-grid">${uebOf(key).map(topic).join('')}</div>
+      <h3 class="section-title">Lernkarten</h3>` : ''}
     ${due ? `<a class="btn primary" style="width:100%;margin:8px 0 14px" href="#/lernen/fach:${key}">🃏 Alle fälligen lernen (${due})</a>` : ''}
     ${decks.length ? `<div class="deck-list">${deckHTML}</div>` : `<div class="empty"><div class="big">${s.icon}</div><p>Noch keine Stapel in ${s.name}.<br>Ein Stapel ist z. B. eine Lektion oder ein Kapitel.</p></div>`}
     <div class="footer-actions"><button class="btn primary" data-act="newDeck" data-subject="${key}">＋ Neuer Stapel</button></div>
@@ -804,43 +825,47 @@ function writeNext() {
 
 /* ---------- Mathe ---------- */
 function startMath(topicId, from) {
-  let topic = TOPICS.find(t => t.id === topicId);
+  let topic = topicById(topicId);
   if (!topic && topicId?.startsWith('mix:')) {
-    const e = examById(topicId.slice(4)), list = (e?.topics || []).map(id => TOPICS.find(t => t.id === id)).filter(Boolean);
-    if (list.length) topic = { id: topicId, name: 'Mathe-Mix', icon: '🧮', gen: () => { const tp = list[Math.floor(Math.random() * list.length)]; return { ...tp.gen(), topicId: tp.id }; } };
+    const e = examById(topicId.slice(4)), list = (e?.topics || []).map(topicById).filter(Boolean);
+    if (list.length) topic = { id: topicId, subject: e.subject, name: `${SUBJECTS[e.subject]?.name || 'Übungs'}-Mix`, icon: '🧮', gen: () => { const tp = list[Math.floor(Math.random() * list.length)]; return { ...tp.gen(), topicId: tp.id }; } };
   }
   if (!topic) return go('#/fach/mathe');
-  const back = from === 'plan' ? '#/plan' : '#/fach/mathe';
-  setHeader(topic.name.replace('­', ''), back, SUBJECTS.mathe.color);
+  const subj = topic.subject || 'mathe';
+  const back = from === 'plan' ? '#/plan' : '#/fach/' + subj;
+  setHeader(topic.name.replace('­', ''), back, SUBJECTS[subj]?.color);
   setFocus(true);
   S = { kind: 'math', topic, n: 0, total: 10, right: 0, xp: 0, back };
   nextMathTask();
 }
 function nextMathTask() {
-  S.task = S.topic.gen();
+  S.seenQ = S.seenQ || new Set();
+  let tries = 0;
+  do { S.task = S.topic.gen(); } while (tries++ < 8 && S.seenQ.has(S.task.question));
+  S.seenQ.add(S.task.question);
   S.task.topicId = S.task.topicId || S.topic.id;
   S.helped = false;
   S.checked = false;
   renderMathTask();
 }
 function renderMathTask() {
-  const t = S.task, pen = penMode();
+  const t = S.task, txt = isTextTask(t), pen = penMode() && !txt;
   S.pad?.destroy(); S.pad = null;
   view.innerHTML = `${progressBar(S.n / S.total)}
     <div class="session-meta" style="justify-content:space-between">${S.topic.icon} Aufgabe ${S.n + 1} von ${S.total}
-      <button class="pen-toggle ${pen ? 'on' : ''}" data-act="togglePen">✏️ Stift ${pen ? 'an' : 'aus'}</button></div>
+      ${txt ? '' : `<button class="pen-toggle ${pen ? 'on' : ''}" data-act="togglePen">✏️ Stift ${pen ? 'an' : 'aus'}</button>`}</div>
     <div class="card math-q"><div class="prompt">${t.prompt}</div><div class="expr ${t.text ? 'text' : ''}">${t.question}</div>
-      ${EXPLAIN[explainKey(t.topicId, t)] ? '<button type="button" class="explain-btn" data-act="mathExplain">💡 Erklärung</button>' : ''}</div>
+      ${explainOf(t) ? '<button type="button" class="explain-btn" data-act="mathExplain">💡 Erklärung</button>' : ''}</div>
     ${pen ? '<div id="padBox"></div>' : ''}
     <form id="mf" class="math-inputs ${pen ? 'pen' : ''}">
-      ${t.inputs.map((inp, i) => `<label class="math-in"><span>${inp.label}</span><input class="input" name="a${i}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" ${pen ? 'placeholder="✏️"' : ''}>${inp.unit ? `<em>${inp.unit}</em>` : ''}</label>`).join('')}
-      <p class="muted small" style="margin:0">${pen
+      ${taskInputsHTML(t, pen)}
+      ${txt ? '' : `<p class="muted small" style="margin:0">${pen
         ? 'Rechne auf dem Blatt und schreib das Ergebnis mit dem Stift ins Feld (Brüche als 3/4).'
-        : 'Brüche als 3/4 eingeben, Dezimalzahlen mit Komma.'}</p>
+        : 'Brüche als 3/4 eingeben, Dezimalzahlen mit Komma.'}</p>`}
       <div id="mfb"></div>
       <div class="answer-row" id="mbtn">${pen
         ? '<button type="button" class="btn" data-act="mathSkip">Lösung zeigen</button>'
-        : '<button type="button" class="btn" data-act="mathSkip">Lösung zeigen</button>'}<button class="btn primary">Prüfen</button></div>
+        : '<button type="button" class="btn" data-act="mathSkip">Lösung zeigen</button>'}${t.choices ? '' : '<button class="btn primary">Prüfen</button>'}</div>
     </form>`;
   if (pen) S.pad = createPad($('#padBox'), { height: window.innerWidth >= 700 ? 420 : 320 });
   $('#mf').addEventListener('submit', e => {
@@ -848,16 +873,24 @@ function renderMathTask() {
     if (S.checked === 'self') return;
     S.checked ? mathNext() : mathCheck(false);
   });
-  if (!pen) $('#mf input').focus();
+  if (!pen && !t.choices) $('#mf input').focus();
 }
+// Antwort-Knopf bei Auswahl-Aufgaben (Übung und Probe-Schularbeit)
+A.taskPick = el => {
+  const f = el.closest('form');
+  if (!f || (S?.kind === 'math' && S.checked)) return;
+  f.querySelector('input[type=hidden]').value = el.textContent;
+  if (S.kind === 'math') mathCheck(false); else if (S.kind === 'probe') probeAnswer(false);
+};
+const explainOf = t => EXPLAIN[explainKey(t.topicId, t)] || topicById(t.topicId)?.explain;
 A.mathExplain = () => {
-  const t = S.task, e = EXPLAIN[explainKey(t.topicId, t)];
+  const t = S.task, e = explainOf(t);
   if (!e) return;
   if (!S.checked) S.helped = true; // vor dem Antworten geöffnet → „mit Erklärung“
   const canTip = !S.checked && t.steps.length > 1;
   modal(`<h2>💡 ${e.title}</h2>
     <div class="explain">${e.rule}
-      <h3>Beispiel</h3>${e.example}
+      ${e.example ? `<h3>Beispiel</h3>${e.example}` : ''}
       ${e.mistakes?.length ? `<h3>Typische Fehler</h3><ul class="mistakes">${e.mistakes.map(m => `<li>${m}</li>`).join('')}</ul>` : ''}
       ${S.checked ? `<h3>Lösungsweg dieser Aufgabe</h3><ol class="steps">${t.steps.map(x => `<li>${x}</li>`).join('')}</ol>`
         : canTip ? `<div id="tipBox"><button type="button" class="btn small" data-act="mathTip">🔍 Tipp: ersten Schritt zeigen</button></div>` : ''}
@@ -875,14 +908,14 @@ A.togglePen = () => {
   if (S?.kind === 'math' && !S.checked) renderMathTask();
   else toast(`Stift-Modus ${penMode() ? 'an' : 'aus'} – gilt ab der nächsten Aufgabe`);
 };
-const mathSolution = t => t.inputs.map(inp => `${inp.label} ${inp.show || String(inp.answer).replace('.', ',').replace('-', '−')}${inp.unit ? ' ' + inp.unit : ''}`).join(', ');
+const mathSolution = t => t.inputs.map(inp => `${inp.label} ${inp.show || inp.text ? inp.show || inp.answer : String(inp.answer).replace('.', ',').replace('-', '−')}${inp.unit ? ' ' + inp.unit : ''}`).join(', ');
 function mathCheck(skip) {
   const t = S.task, inputs = [...document.querySelectorAll('#mf input')];
-  let results = inputs.map((el, i) => skip ? false : checkNumber(el.value, t.inputs[i].answer, t.inputs[i].tol));
+  let results = inputs.map((el, i) => skip ? false : checkInp(t.inputs[i], el.value));
   if (!skip && t.unordered && !results.every(Boolean)) {
     // Reihenfolge egal (z. B. Lösungen einer quadratischen Gleichung)
     const n = inputs.length;
-    const swapped = inputs.map((el, i) => checkNumber(el.value, t.inputs[n - 1 - i].answer, t.inputs[n - 1 - i].tol));
+    const swapped = inputs.map((el, i) => checkInp(t.inputs[n - 1 - i], el.value));
     if (swapped.every(Boolean)) results = swapped;
   }
   if (!skip && results.some(r => r === null)) {
@@ -893,12 +926,13 @@ function mathCheck(skip) {
   S.checked = true;
   const ok = results.every(Boolean);
   inputs.forEach((el, i) => { el.readOnly = true; el.classList.add(results[i] ? 'right' : 'wrong'); });
+  if (t.choices) markChoices(t, inputs[0].value);
   const sol = mathSolution(t);
   $('#mfb').innerHTML = `<div class="feedback ${ok ? 'ok' : 'bad'}">${ok ? (S.helped ? '✓ Richtig – mit Erklärung 💡' : '✓ Richtig!') : `✗ Lösung: ${sol}`}
     <ol class="steps">${t.steps.map(s => `<li>${s}</li>`).join('')}</ol></div>`;
   $('#mbtn').innerHTML = `<span></span><button class="btn primary">${S.n + 1 < S.total ? 'Nächste Aufgabe →' : 'Ergebnis'}</button>`;
   if (ok) { S.right++; if (S.helped) S.rightHelped = (S.rightHelped || 0) + 1; }
-  const ev = recordAnswer(ok, 'mathe', 'math', { helped: S.helped, topic: S.task.topicId });
+  const su = topicSubject(S.task.topicId), ev = recordAnswer(ok, su, su === 'mathe' ? 'math' : 'ueb', { helped: S.helped, topic: S.task.topicId });
   S.xp += ev.xp; handleEvents(ev);
 }
 A.mathSkip = () => mathCheck(true);
@@ -1036,7 +1070,7 @@ function finishImport(n) {
 }
 
 /* ---------- Lernplan & Schularbeiten ---------- */
-const topicName = id => (id === 'funktion' ? FUNC_TOPIC.name : TOPICS.find(t => t.id === id)?.name.replace('­', '')) || id;
+const topicName = id => (id === 'funktion' ? FUNC_TOPIC.name : topicById(id)?.name.replace('­', '')) || id;
 const examTitle = e => `${SUBJECTS[e.subject].name}-${EXAM_TYPES[e.type] || 'Schularbeit'}`;
 const countdown = n => n === 0 ? 'heute' : n === 1 ? 'morgen' : `in ${n} Tagen`;
 
@@ -1048,11 +1082,11 @@ function planTasks(e, p) {
   if (p.newTodo > 0) tasks.push({ icon: '🆕', text: `${plural(p.newTodo, 'neue Karte', 'neue Karten')} lernen`, href: `#/lernen/plan:${e.id}:neu` });
   else if (p.isNewDay && p.seenToday > 0) tasks.push({ icon: '🆕', text: 'Neue Karten für heute', done: true });
   if (p.reviewDue > 0) tasks.push({ icon: '🔁', text: `${plural(p.reviewDue, 'Karte', 'Karten')} wiederholen`, href: `#/lernen/plan:${e.id}:wdh` });
-  for (const tp of p.mathToday) tasks.push({ icon: '📐', text: `10 Aufgaben: ${topicName(tp)}`, href: `#/mathe/${tp}/plan` });
-  for (const tp of p.doneTodayTopics) tasks.push({ icon: '📐', text: topicName(tp), done: true });
+  for (const tp of p.mathToday) tasks.push({ icon: topicById(tp)?.icon || '📐', text: `10 Aufgaben: ${topicName(tp)}`, href: `#/mathe/${tp}/plan` });
+  for (const tp of p.doneTodayTopics) tasks.push({ icon: topicById(tp)?.icon || '📐', text: topicName(tp), done: true });
   if (p.isEve) {
     if (p.cards.length) tasks.push({ icon: '🎯', text: 'Generalprobe: alle Karten', href: `#/lernen/plan:${e.id}:alle`, done: p.probeDone });
-    if (p.topics.length) tasks.push({ icon: '🧮', text: 'Mathe-Mix aus allen Themen', href: `#/mathe/mix:${e.id}/plan`, done: p.mixDone });
+    if (p.topics.length) tasks.push({ icon: '🧮', text: `${s.name}-Mix aus allen Übungen`, href: `#/mathe/mix:${e.id}/plan`, done: p.mixDone });
   }
   return tasks.map(t => ({ ...t, color: s.color, sub: examTitle(e) }));
 }
@@ -1096,6 +1130,7 @@ function examCardHTML(e, p) {
   const decks = e.deckIds.map(deckById).filter(Boolean);
   const status = p.isExamDay ? '🍀 Heute ist es so weit – du hast dich vorbereitet!'
     : p.unseen === 0 && p.remainingMath === 0 ? '✅ Alles einmal gelernt – jetzt nur noch wiederholen.'
+    : !p.cards.length ? `🏋️ Noch ${plural(p.remainingMath, 'Übungsrunde', 'Übungsrunden')} – verteilt auf die Tage bis dahin.`
     : p.load === 'knapp' ? `⚠️ Wird knapp: ca. ${p.newQuota} neue Karten pro Tag. Tipp: jeden Tag dranbleiben oder Themen kürzen.`
     : p.load === 'viel' ? `💪 Ordentlich Stoff: ca. ${p.newQuota} neue Karten pro Tag.`
     : `👍 Gut machbar: ca. ${p.newQuota} neue Karten pro Tag.`;
@@ -1116,7 +1151,7 @@ function examCardHTML(e, p) {
     <div class="exam-stats"><span><b>${p.learned}</b> gut gelernt</span><span><b>${p.inWork}</b> in Arbeit</span><span><b>${p.unseen}</b> neu</span></div>` : ''}
     <p class="small" style="margin:10px 0 6px">${status}</p>
     ${examForecast(e, p)}
-    <div class="chips-row">${decks.map(d => `<span class="tchip">${esc(d.name)}</span>`).join('')}${(e.topics || []).map(t => `<span class="tchip">📐 ${esc(topicName(t))}</span>`).join('')}</div>
+    <div class="chips-row">${decks.map(d => `<span class="tchip">${esc(d.name)}</span>`).join('')}${(e.topics || []).map(t => `<span class="tchip">${topicById(t)?.icon || '📐'} ${esc(topicName(t))}</span>`).join('')}</div>
     ${!p.isExamDay ? `<details class="days"><summary>Plan bis zur ${esc(EXAM_TYPES[e.type] || 'Schularbeit')} (${plural(p.days.length, 'Lerntag', 'Lerntage')})</summary><ul>${days}</ul></details>` : ''}
     <div class="row" style="justify-content:flex-end;margin-top:8px;flex-wrap:wrap"><a class="btn small primary" href="#/unterlagen/${e.id}">📸 Unterlagen</a><a class="btn small primary" href="#/probe/${e.id}">📝 Probe-Schularbeit</a><a class="btn small" href="#/plan/bearbeiten/${e.id}">Bearbeiten</a><button class="btn small danger" data-act="deleteExam" data-id="${e.id}">Löschen</button></div>
   </div>`;
@@ -1153,7 +1188,7 @@ function topicCatalog(subject) {
   }
   for (const def of LP[subject]?.decks || []) if (!data.decks.some(x => x.lp === def.key))
     items.push({ key: 'lp:' + def.key, label: def.name, icon: '📚', sub: `Lehrplan · ${def.cards.length} Karten`, cards: def.cards });
-  if (subject === 'mathe') for (const t of TOPICS) items.push({ key: 't:' + t.id, label: t.name.replace('­', ''), icon: t.icon, sub: 'Übungsaufgaben', syn: MATH_SYN[t.id] || '', cards: [] });
+  for (const t of uebOf(subject)) items.push({ key: 't:' + t.id, label: t.name.replace('­', ''), icon: t.icon, sub: 'Übungsaufgaben', syn: MATH_SYN[t.id] || t.syn || '', cards: [] });
   return items;
 }
 // Suche: zuerst Namen, dann Inhalt der Karten
@@ -1308,7 +1343,7 @@ function renderExamForm(id) {
       if (!e.deckIds.length && !e.topics.length) { box.innerHTML = `<div class="feedback neutral">${plural(extra.length, 'Thema wird', 'Themen werden')} beim Speichern angelegt – dann siehst du den Plan.</div>`; return; }
       const p = computePlan({ ...e, id: 'vorschau', createdDay: existing?.createdDay || todayStr() });
       box.innerHTML = `<div class="feedback ${p.load === 'knapp' ? 'bad' : 'ok'}" style="font-weight:500">
-        ${plural(p.days.length, 'Lerntag', 'Lerntage')} · ${plural(p.cards.length, 'Karte', 'Karten')}${e.topics.length ? ` · ${plural(e.topics.length, 'Mathe-Thema', 'Mathe-Themen')}` : ''}<br>
+        ${plural(p.days.length, 'Lerntag', 'Lerntage')} · ${plural(p.cards.length, 'Karte', 'Karten')}${e.topics.length ? ` · ${plural(e.topics.length, 'Übung', 'Übungen')}` : ''}<br>
         ${p.unseen ? `Ca. <b>${p.newQuota} neue Karten pro Tag</b>${p.load === 'knapp' ? ' – das wird knapp! Früher anfangen oder Themen kürzen.' : p.load === 'viel' ? ' – machbar, wenn du dranbleibst.' : ' – gut machbar.'}` : 'Alle Karten schon einmal gelernt – es wird nur wiederholt.'}
         ${p.days.length >= 3 ? '<br>Am Tag davor: 🎯 Generalprobe.' : ''}</div>`;
     };
@@ -1340,7 +1375,7 @@ function renderExamForm(id) {
         if (best && best.score >= 60) {
           sel.add(best.key); msg.push(`${best.icon} ${best.label}`);
           // Mathe: zur Übung auch die Theorie-Karten (und umgekehrt), damit Rechnen UND Begriffe drankommen
-          if (e.subject === 'mathe') { const other = res.find(x => x.score >= 60 && x.key.startsWith('t:') !== best.key.startsWith('t:')); if (other) sel.add(other.key); }
+          if (uebOf(e.subject).length) { const other = res.find(x => x.score >= 60 && x.key.startsWith('t:') !== best.key.startsWith('t:')); if (other) sel.add(other.key); }
         }
         else { sel.add('n:' + part.slice(0, 60)); msg.push(`✨ ${part} (neu)`); }
       }
@@ -1605,7 +1640,7 @@ A.customSubject = () => {
 
 /* ---------- Erfolge ---------- */
 function mathStatsHTML() {
-  const rows = [...TOPICS, FUNC_TOPIC].map(t => [t, data.mathStats[t.id]]).filter(([, m]) => m && (m.solo + m.help + m.wrong));
+  const rows = [...TOPICS, FUNC_TOPIC, ...UEBUNGEN].map(t => [t, data.mathStats[t.id]]).filter(([, m]) => m && (m.solo + m.help + m.wrong));
   if (!rows.length) return '';
   const sum = rows.reduce((a, [, m]) => ({ solo: a.solo + m.solo, help: a.help + m.help, wrong: a.wrong + m.wrong }), { solo: 0, help: 0, wrong: 0 });
   const bar = m => { const n = m.solo + m.help + m.wrong; const w = x => (x / n * 100).toFixed(1) + '%';
@@ -1624,19 +1659,19 @@ function probeSource(target) {
   if (target?.startsWith('fach:')) {
     const k = target.slice(5);
     if (!SUBJECTS[k]) return null;
-    return { title: SUBJECTS[k].name, subject: k, examId: null, cards: cardsOfSubject(k), topics: k === 'mathe' ? TOPICS.filter(t => t.lp).map(t => t.id) : [] };
+    return { title: SUBJECTS[k].name, subject: k, examId: null, cards: cardsOfSubject(k), topics: (k === 'mathe' ? TOPICS.filter(t => t.lp) : uebOf(k)).map(t => t.id) };
   }
   const e = examById(target);
   if (!e) return null;
   let topics = [...(e.topics || [])];
-  if (e.subject === 'mathe') {
+  if (uebOf(e.subject).length) {
     // Stapelnamen wie „Gleichungen & Funktionen“ in Teile zerlegen und passende Übungen suchen
     for (const id of e.deckIds) {
       const d = deckById(id); if (!d) continue;
-      for (const part of d.name.split(/\s*(?:&|,|\/|\bund\b)\s*/)) for (const r of topicSearch('mathe', part)) if (r.score >= 60 && r.key.startsWith('t:')) topics.push(r.key.slice(2));
+      for (const part of d.name.split(/\s*(?:&|,|\/|\bund\b)\s*/)) for (const r of topicSearch(e.subject, part)) if (r.score >= 60 && r.key.startsWith('t:')) topics.push(r.key.slice(2));
     }
     topics = [...new Set(topics)];
-    if (!topics.length) topics = TOPICS.filter(t => t.lp).map(t => t.id); // keine passende Übung gefunden → Stoff der 5. Klasse
+    if (!topics.length && e.subject === 'mathe') topics = TOPICS.filter(t => t.lp).map(t => t.id); // keine passende Übung gefunden → Stoff der 5. Klasse
   }
   return { title: examTitle(e), subject: e.subject, examId: e.id, cards: examCards(e), topics };
 }
@@ -1646,7 +1681,7 @@ function startProbe(target) {
   setHeader('Probe-Schularbeit', src.examId ? '#/plan' : '#/fach/' + src.subject, SUBJECTS[src.subject].color);
   setFocus(true);
   if (!src.cards.length && !src.topics.length) {
-    view.innerHTML = `<div class="end"><div class="big">📝</div><h2>Noch kein Stoff</h2><p>Für eine Probe-Schularbeit braucht es Karten oder Mathe-Themen.</p><div class="stack"><a class="btn" href="#/plan">Zurück</a></div></div>`;
+    view.innerHTML = `<div class="end"><div class="big">📝</div><h2>Noch kein Stoff</h2><p>Für eine Probe-Schularbeit braucht es Karten oder Übungen.</p><div class="stack"><a class="btn" href="#/plan">Zurück</a></div></div>`;
     return;
   }
   S = { kind: 'probe-setup', target, src, n: 15, min: 30 };
@@ -1656,7 +1691,7 @@ function renderProbeSetup() {
   const { src } = S;
   view.innerHTML = `<div class="card"><h2 style="margin-top:0">📝 ${esc(src.title)}</h2>
       <p>Wie bei einer echten Schularbeit: <b>keine Erklärungen, keine Hilfen, kein Zurück</b>. Die Zeit läuft mit, am Ende gibt es eine Note.</p>
-      <p class="muted small" style="margin-bottom:0">Stoff: ${plural(src.cards.length, 'Karte', 'Karten')}${src.topics.length ? ` · ${plural(src.topics.length, 'Mathe-Thema', 'Mathe-Themen')}` : ''}</p></div>
+      <p class="muted small" style="margin-bottom:0">Stoff: ${plural(src.cards.length, 'Karte', 'Karten')}${src.topics.length ? ` · ${plural(src.topics.length, 'Übung', 'Übungen')}` : ''}</p></div>
     <h3 class="section-title">Wie viele Aufgaben?</h3><div class="segmented">${[10, 15, 20, 25].map(n => `<button data-act="probeN" data-v="${n}" class="${S.n === n ? 'on' : ''}">${n}</button>`).join('')}</div>
     <h3 class="section-title">Zeit</h3><div class="segmented">${[15, 30, 50].map(m => `<button data-act="probeMin" data-v="${m}" class="${S.min === m ? 'on' : ''}">${m} Minuten</button>`).join('')}</div>
     <button class="btn primary" style="width:100%;margin-top:22px" data-act="probeGo">Los geht's – die Zeit startet</button>`;
@@ -1669,8 +1704,12 @@ A.probeGo = () => {
   const nMath = src.topics.length ? (src.cards.length ? Math.round(n * (src.subject === 'mathe' ? 0.7 : 0.5)) : n) : 0; // Mathe: 70 % Rechenaufgaben
   const order = shuffle(src.topics);
   for (let i = 0; i < nMath; i++) {
-    const tp = TOPICS.find(t => t.id === order[i % order.length]);
-    if (tp) items.push({ kind: 'math', task: { ...tp.gen(), topicId: tp.id }, label: tp.name.replace('­', '') });
+    const tp = topicById(order[i % order.length]);
+    if (!tp) continue;
+    // dieselbe Aufgabe nicht zweimal (bei Übungen mit fester Satz-Liste möglich)
+    let task, tries = 0;
+    do { task = tp.gen(); } while (tries++ < 8 && items.some(x => x.kind === 'math' && x.task.question === task.question));
+    items.push({ kind: 'math', task: { ...task, topicId: tp.id }, label: tp.name.replace('­', '') });
   }
   for (const c of shuffle(src.cards).slice(0, n - items.length)) {
     const d = deckById(c.deckId), rev = d.type === 'vokabel' && Math.random() < 0.5;
@@ -1698,9 +1737,9 @@ function renderProbeQ() {
   if (it.kind === 'math') {
     const t = it.task;
     view.innerHTML = `${head}<div class="card math-q"><div class="prompt">${t.prompt}</div><div class="expr ${t.text ? 'text' : ''}">${t.question}</div></div>
-      ${pen ? '<div id="padBox"></div>' : ''}
-      <form id="pf" class="math-inputs ${pen ? 'pen' : ''}">${t.inputs.map((inp, i) => `<label class="math-in"><span>${inp.label}</span><input class="input" name="a${i}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">${inp.unit ? `<em>${inp.unit}</em>` : ''}</label>`).join('')}${btns}</form>`;
-    if (pen) S.pad = createPad($('#padBox'), { height: 300 });
+      ${pen && !isTextTask(t) ? '<div id="padBox"></div>' : ''}
+      <form id="pf" class="math-inputs ${pen && !isTextTask(t) ? 'pen' : ''}">${taskInputsHTML(t, false)}${t.choices ? '<div class="answer-row"><button type="button" class="btn" data-act="probeSkip">Weiß nicht</button><span></span></div>' : btns}</form>`;
+    if (pen && !isTextTask(t)) S.pad = createPad($('#padBox'), { height: 300 });
   } else {
     const c = cardById(it.cardId), d = deckById(c?.deckId);
     if (!c || !d) { S.i++; return S.i < S.items.length ? renderProbeQ() : finishProbe(false); }
@@ -1724,11 +1763,11 @@ function probeAnswer(skip, picked) {
   if (it.kind === 'math') {
     const t = it.task, vals = [...document.querySelectorAll('#pf input')].map(x => x.value);
     if (!skip && vals.some(v => !v.trim())) return toast('Bitte alle Felder ausfüllen – oder „Weiß nicht“.');
-    const chk = order => vals.every((v, i) => checkNumber(v, t.inputs[order[i]].answer, t.inputs[order[i]].tol) === true);
+    const chk = order => vals.every((v, i) => checkInp(t.inputs[order[i]], v) === true);
     const idx = t.inputs.map((_, i) => i);
     ok = !skip && (chk(idx) || (t.unordered && chk([...idx].reverse())));
-    given = skip ? '—' : vals.join(', '); correct = mathSolution(t); qText = t.question.replace(/<[^>]+>/g, ' ');
-    const ev = recordAnswer(ok, 'mathe', 'math', { helped: false, topic: t.topicId });
+    given = skip ? '—' : vals.join(', '); correct = mathSolution(t); qText = (/<svg/.test(t.question) ? t.prompt + ' ' : '') + t.question.replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/<[^>]+>/g, ' ');
+    const su = topicSubject(t.topicId), ev = recordAnswer(ok, su, su === 'mathe' ? 'math' : 'ueb', { helped: false, topic: t.topicId });
     S.xp += ev.xp; handleEvents(ev);
   } else {
     const c = cardById(it.cardId), d = deckById(c.deckId);
@@ -1784,13 +1823,13 @@ function renderErrors() {
   const keys = [...new Set([...activeKeys(), ...data.decks.map(d => d.subject)])].filter(k => SUBJECTS[k]);
   const rows = keys.map(k => [k, cardsOfSubject(k).filter(isErrorCard).length]).filter(([, n]) => n);
   const total = rows.reduce((n, [, x]) => n + x, 0);
-  const weakMath = TOPICS.map(t => [t, data.mathStats[t.id]]).filter(([, m]) => m && (m.wrong + m.help) >= 3 && (m.wrong + m.help) / (m.solo + m.help + m.wrong) >= 0.3)
+  const weakMath = [...TOPICS, ...UEBUNGEN].map(t => [t, data.mathStats[t.id]]).filter(([, m]) => m && (m.wrong + m.help) >= 3 && (m.wrong + m.help) / (m.solo + m.help + m.wrong) >= 0.3)
     .sort((a, b) => (b[1].wrong + b[1].help) / (b[1].solo + b[1].help + b[1].wrong) - (a[1].wrong + a[1].help) / (a[1].solo + a[1].help + a[1].wrong));
   view.innerHTML = `<p class="muted small" style="margin-top:4px">Hier landet alles, was zuletzt falsch war. Eine Karte verlässt die Liste, sobald sie 3-mal hintereinander richtig beantwortet wurde.</p>
     ${total ? `<a class="btn primary" style="width:100%;margin:6px 0 14px" href="#/lernen/fehler">🔁 Alle Fehler üben (${total})</a>
       <div class="list">${rows.map(([k, n]) => `<a class="li" href="#/lernen/fehler:${k}"><span>${SUBJECTS[k].icon} ${esc(SUBJECTS[k].name)}</span><span class="wrong-pill">${plural(n, 'Fehler', 'Fehler')}</span></a>`).join('')}</div>`
       : '<div class="empty"><div class="big">🎉</div><p>Keine offenen Fehler bei den Karten!</p></div>'}
-    ${weakMath.length ? `<h3 class="section-title">Mathe-Themen mit vielen Fehlern</h3><div class="list">${weakMath.map(([t, m]) => `<a class="li" href="#/mathe/${t.id}"><span>${t.icon} ${t.name.replace('­', '')}</span><span class="muted small">❌ ${m.wrong} · 💡 ${m.help} · ✅ ${m.solo}</span></a>`).join('')}</div>` : ''}`;
+    ${weakMath.length ? `<h3 class="section-title">Übungen mit vielen Fehlern</h3><div class="list">${weakMath.map(([t, m]) => `<a class="li" href="#/mathe/${t.id}"><span>${t.icon} ${t.name.replace('­', '')}</span><span class="muted small">❌ ${m.wrong} · 💡 ${m.help} · ✅ ${m.solo}</span></a>`).join('')}</div>` : ''}`;
 }
 
 /* ========== Hörtraining ========== */
@@ -2210,7 +2249,7 @@ function homeTomorrowHTML() {
   return `<div class="card tomorrow"><b>🗓️ ${label}: ${n.subjects.map(k => esc(SUBJECTS[k].name)).join(' · ')}</b>
     <p class="muted small" style="margin:4px 0 8px">Kurz wiederholen, dann bist du vorbereitet:</p>
     <div class="chips-row">${n.subjects.map(k => { const due = cardsOfSubject(k).filter(isReview).length, has = cardsOfSubject(k).length;
-      const href = k === 'mathe' && !has ? '#/fach/mathe' : due ? `#/lernen/fach:${k}` : `#/lernen/fach:${k}/frei`;
+      const href = uebOf(k).length && !has ? '#/fach/' + k : due ? `#/lernen/fach:${k}` : `#/lernen/fach:${k}/frei`;
       return `<a class="tchip go-chip" href="${href}" style="--c:${SUBJECTS[k].color}">${SUBJECTS[k].icon} ${esc(SUBJECTS[k].name)}${due ? ` · ${due}` : ''}</a>`; }).join('')}</div></div>`;
 }
 
@@ -2272,7 +2311,7 @@ function errorBtnHTML() {
 }
 function subjectExtrasHTML(k) {
   const items = [];
-  if (cardsOfSubject(k).length || k === 'mathe') items.push(`<a class="action" href="#/probe/fach:${k}">📝 Probe-Schularbeit<small>mit Zeitlimit & Note</small></a>`);
+  if (cardsOfSubject(k).length || uebOf(k).length) items.push(`<a class="action" href="#/probe/fach:${k}">📝 Probe-Schularbeit<small>mit Zeitlimit & Note</small></a>`);
   if (k === 'franz' || k === 'latein') items.push(`<a class="action" href="#/verben/${k}">🔤 Verben konjugieren<small>${k === 'franz' ? 'Présent, Passé composé …' : 'Präsens, Perfekt, Passiv …'}</small></a>`);
   items.unshift(`<a class="action primary" href="#/unterlagen/fach:${k}">📸 Aus Unterlagen lernen<small>Buch, Heft, Arbeitsblatt fotografieren</small></a>`);
   if (k === 'geschichte') items.push(`<a class="action" href="#/zeitstrahl">⏳ Zeitstrahl-Spiel<small>Ereignisse ordnen</small></a>`);
@@ -3375,8 +3414,8 @@ function startUnterlagen(target) {
 function untResult() {
   const text = S.pages.filter(p => !p.busy).map(p => p.text || '').join('\n\n');
   const r = makeCards(text, { foreign: !!SUBJECTS[S.subject].foreign });
-  if (S.subject === 'mathe') {
-    const found = mathTopicsIn(text, MATH_SYN);
+  if (uebOf(S.subject).length) {
+    const found = S.subject === 'mathe' ? mathTopicsIn(text, MATH_SYN) : mathTopicsIn(text, Object.fromEntries(uebOf(S.subject).map(t => [t.id, t.syn])), 2);
     S.mathFound = found;
     if (S.math === null && !S.pages.some(p => p.busy)) S.math = new Set(found);
   }
@@ -3387,8 +3426,8 @@ function renderUnterlagen() {
   const pages = S.pages.map((p, i) => `<div class="unt-page"><span>📄 Seite ${i + 1}</span>
     <span class="muted small" id="untSt${i}" style="flex:1">${p.busy ? esc(p.status) : p.error ? '⚠️ ' + esc(p.error) : (p.text || '').trim() ? `${(p.text.match(/\S+/g) || []).length} Wörter erkannt` : 'kein Text erkannt'}</span>
     ${p.busy ? '<span class="spinner small"></span>' : `<button class="btn small" data-act="untView" data-i="${i}">Text</button><button class="btn small danger" data-act="untDel" data-i="${i}">✕</button>`}</div>`).join('');
-  const mathChips = S.subject === 'mathe' && r ? `<h3 class="section-title">🧮 Rechenübungen dazu</h3>
-    <div class="tchips" style="margin-top:0">${TOPICS.filter(t => (S.mathFound || []).includes(t.id) || S.math?.has(t.id)).map(t => `<button class="tchip ${S.math?.has(t.id) ? 'on' : ''}" data-act="untMath" data-id="${t.id}">${t.icon} ${t.name.replace('­', '')}</button>`).join('') || '<span class="muted small">In den Unterlagen wurde kein Rechenthema erkannt.</span>'}
+  const mathChips = uebOf(S.subject).length && r ? `<h3 class="section-title">🧮 ${S.subject === 'mathe' ? 'Rechenübungen' : 'Übungen'} dazu</h3>
+    <div class="tchips" style="margin-top:0">${uebOf(S.subject).filter(t => (S.mathFound || []).includes(t.id) || S.math?.has(t.id)).map(t => `<button class="tchip ${S.math?.has(t.id) ? 'on' : ''}" data-act="untMath" data-id="${t.id}">${t.icon} ${t.name.replace('­', '')}</button>`).join('') || '<span class="muted small">In den Unterlagen wurde keine passende Übung erkannt – mit „＋ andere“ kannst du welche wählen.</span>'}
     <button class="tchip" data-act="untMathAll">＋ andere</button></div>` : '';
   const preview = r ? `<h3 class="section-title">✨ ${plural(r.list.length, 'Frage', 'Fragen')} erstellt${r.mode === 'vokabel' ? ' (Vokabeln)' : ''}</h3>
     ${mathChips}
@@ -3445,7 +3484,7 @@ A.untEdit = el => {
   (m, close) => $('#uok', m).addEventListener('click', () => { const f = $('#uf', m).value.trim(), b = $('#ub', m).value.trim(); if (f && b) S.edits[k] = [f, b]; close(); renderUnterlagen(); }));
 };
 A.untMath = el => { S.math = S.math || new Set(); S.math.has(el.dataset.id) ? S.math.delete(el.dataset.id) : S.math.add(el.dataset.id); renderUnterlagen(); };
-A.untMathAll = () => modal(`<h2>🧮 Rechenübungen</h2><div class="tchips">${TOPICS.map(t => `<button class="tchip ${S.math?.has(t.id) ? 'on' : ''}" data-id="${t.id}">${t.icon} ${t.name.replace('­', '')}</button>`).join('')}</div>
+A.untMathAll = () => modal(`<h2>🧮 Übungen</h2><div class="tchips">${uebOf(S.subject).map(t => `<button class="tchip ${S.math?.has(t.id) ? 'on' : ''}" data-id="${t.id}">${t.icon} ${t.name.replace('­', '')}</button>`).join('')}</div>
   <div class="footer-actions"><button class="btn primary" data-close>Fertig</button></div>`,
   (m) => m.addEventListener('click', ev => { const b = ev.target.closest('[data-id]'); if (!b) return; S.math = S.math || new Set(); S.math.has(b.dataset.id) ? S.math.delete(b.dataset.id) : S.math.add(b.dataset.id); b.classList.toggle('on'); renderUnterlagen(); }));
 A.untSave = () => {
@@ -3463,7 +3502,7 @@ A.untSave = () => {
     const only = S.only, mt = [...(S.math || [])];
     const keep = only ? exam.deckIds.filter(id => deckById(id)?.photos) : exam.deckIds;
     exam.deckIds = [...new Set([...keep, ...(deck ? [deck.id] : [])])];
-    if (subject === 'mathe') exam.topics = only && mt.length ? mt : [...new Set([...(exam.topics || []), ...mt])];
+    if (uebOf(subject).length) exam.topics = only && mt.length ? mt : [...new Set([...(exam.topics || []), ...mt])];
     else if (only) exam.topics = [];
     exam.upd = Date.now();
     if (deck) for (const c of cardsOfDeck(deck.id)) capDueForExams(c);

@@ -128,14 +128,14 @@ export function makeCards(text, opts = {}) {
 }
 
 // Mathe: welche Rechenübungen passen zu den Unterlagen? (Stichwörter je Übung)
-export function mathTopicsIn(text, syn) {
+export function mathTopicsIn(text, syn, minHits = 1) {
   const n = ' ' + norm(text).replace(/[^a-z0-9²³√%]+/g, ' ') + ' ';
   const out = [];
   for (const [id, list] of Object.entries(syn)) {
     const hits = list.split(' ').filter(w => w.length >= 4 && n.includes(' ' + norm(w))).length;
-    if (hits) out.push([id, hits]);
+    if (hits >= minHits) out.push([id, hits]);
   }
-  if (/x²|x\^2|\bx2\b/.test(text) && !out.some(o => o[0] === 'quadratisch')) out.push(['quadratisch', 1]);
-  if (/\b(sin|cos|tan)\b/i.test(text) && !out.some(o => o[0] === 'trigo')) out.push(['trigo', 1]);
+  if (syn.quadratisch && /x²|x\^2|\bx2\b/.test(text) && !out.some(o => o[0] === 'quadratisch')) out.push(['quadratisch', 1]);
+  if (syn.trigo && /\b(sin|cos|tan)\b/i.test(text) && !out.some(o => o[0] === 'trigo')) out.push(['trigo', 1]);
   return out.sort((a, b) => b[1] - a[1]).map(o => o[0]);
 }

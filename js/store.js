@@ -134,10 +134,9 @@ export function recordAnswer(ok, subject, kind = 'card', { helped = false, topic
   const st = data.stats, t = todayStr();
   const before = levelInfo(totalXP()).level;
   // Mathe: selbstständig 15 XP, mit Erklärung 10 XP
-  const xp = ok ? (kind === 'math' ? (helped ? 10 : 15) : 10) : 2;
-  if (kind === 'math') {
-    st.mathAnswers++;
-    if (ok && helped) st.mathHelped++;
+  const xp = ok ? (kind === 'math' || kind === 'ueb' ? (helped ? 10 : 15) : 10) : 2;
+  if (kind === 'math') { st.mathAnswers++; if (ok && helped) st.mathHelped++; }
+  if (kind === 'math' || kind === 'ueb') {
     if (topic) {
       const m = data.mathStats[topic] = data.mathStats[topic] || { solo: 0, help: 0, wrong: 0 };
       if (!ok) m.wrong++; else if (helped) m.help++; else m.solo++;

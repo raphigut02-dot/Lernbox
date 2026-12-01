@@ -697,3 +697,13 @@ label.seg input:checked + span { background: var(--card); color: var(--text); fo
 .unt-q span { display: block; }
 .unt-q b { display: block; margin-top: 4px; color: var(--accent); font-size: 14px; }
 .unt-x { border: 0; background: var(--card-2); color: var(--muted); border-radius: 14px; width: 42px; cursor: pointer; font-size: 16px; }
+
+/* ---------- Übungen (alle Fächer) ---------- */
+.ugap { display: inline-block; padding: 0 6px; border-radius: 6px; background: var(--card-2); color: var(--accent); font-weight: 600; }
+.math-q svg.climate, .math-q svg.staff { display: block; width: 100%; max-width: 420px; margin: 6px auto 0; color: var(--text); }
+.math-q svg.staff { max-width: 380px; }
+.math-q pre.code { text-align: left; font-size: 15px; line-height: 1.5; background: var(--card-2); padding: 10px 14px; border-radius: 12px; margin: 4px 0 0; overflow-x: auto; }
+.math-in.text input { min-width: 0; flex: 1; text-align: left; }
+.ueb-opts { margin-top: 4px; }
+.explain table.mini { border-collapse: collapse; font-size: 13px; width: 100%; }
+.explain table.mini th, .explain table.mini td { border: 1px solid var(--border, #ddd); padding: 3px 5px; text-align: center; }
