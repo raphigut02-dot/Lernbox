@@ -177,6 +177,7 @@ function route() {
     case 'tagebuch': return renderJournal();
     case 'erinnerungen': return renderReminders();
     case 'advent': return renderAdvent();
+    case 'tipps': return renderTips();
     case 'beschriften': return p1 ? startLabel(p1) : renderLabelList();
     case 'funktionen': return startFunc(p1 || 'entdecken');
     case 'rueckblick': return renderReview(p1);
@@ -234,6 +235,7 @@ function renderHome() {
     ${adventHomeHTML()}
     ${nudgeHTML()}
     ${reviewHomeHTML()}
+    ${tipHTML()}
     ${chestHTML()}
     ${eveningHTML()}
     ${journalPromptHTML()}
@@ -1164,6 +1166,7 @@ function topicSearch(subject, q) {
     if (name === n) score = 120;
     else if (name.startsWith(n)) score = 100;
     else if (name.includes(n)) score = 80;
+    else if (name.length >= 6 && n.includes(name)) score = 75; // „Lineare Gleichungssysteme“ → „Gleichungssysteme“
     else if (words.every(w => name.split(/[^a-z0-9]+/).some(x => x.startsWith(w)))) score = 70;
     else if (syn && words.every(w => syn.includes(w))) score = 60;
     else {
@@ -1258,11 +1261,14 @@ function renderExamForm(id) {
   setFocus(true);
   // Ausgewählte Themen: d:<Stapel>, lp:<Lehrplan-Stapel>, t:<Mathe-Thema>, n:<neues Thema>
   let sel = new Set([...e.deckIds.map(x => 'd:' + x), ...e.topics.map(x => 't:' + x)]);
+  const api = {};
   const draw = () => {
     const s = SUBJECTS[e.subject];
     document.documentElement.style.setProperty('--accent', s.color);
     const decks = data.decks.filter(d => d.subject === e.subject);
     view.innerHTML = `<form id="ef">
+      <div class="stoff-row"><label class="btn">📸 Stoffzettel fotografieren<input type="file" accept="image/*" id="stoffImg" hidden></label><button type="button" class="btn" id="stoffTxtBtn">📋 Text einfügen</button></div>
+      <p class="muted small" style="margin:6px 2px 12px">Foto von der Tafel, dem Zettel oder eine Nachricht der Lehrerin – die Lernbox erkennt Fach, Datum und Themen selbst.</p>
       <div class="card">
         <div class="field"><label>Fach</label><select class="input" name="subject">${[...new Set([...activeKeys(), e.subject])].map(k => [k, SUBJECTS[k]]).map(([k, x]) => `<option value="${k}" ${k === e.subject ? 'selected' : ''}>${x.icon} ${x.name}</option>`).join('')}</select></div>
         <div class="row" style="gap:10px;align-items:flex-start">
@@ -1320,6 +1326,10 @@ function renderExamForm(id) {
     };
     const addTyped = () => {
       const parts = $('#tq').value.split(/[,;\n]+/).map(x => x.trim()).filter(x => x.length >= 2);
+      $('#tq').value = ''; $('#tqSug').innerHTML = '';
+      addParts(parts);
+    };
+    const addParts = parts => {
       if (!parts.length) return;
       const msg = [];
       for (const part of parts) {
@@ -1327,9 +1337,24 @@ function renderExamForm(id) {
         if (best && best.score >= 60) { sel.add(best.key); msg.push(`${best.icon} ${best.label}`); }
         else { sel.add('n:' + part.slice(0, 60)); msg.push(`✨ ${part} (neu)`); }
       }
-      $('#tq').value = ''; $('#tqSug').innerHTML = ''; drawSel();
+      drawSel();
       toast(msg.join(' · '), 3000);
     };
+    api.addParts = addParts;
+    // Stoffzettel (Foto oder Text) → Fach, Art, Datum, Themen übernehmen
+    const applyStoff = r => {
+      read();
+      if (r.subject && SUBJECTS[r.subject] && r.subject !== e.subject) { e.subject = r.subject; e.deckIds = []; e.topics = []; sel = new Set(); }
+      if (r.type) e.type = r.type;
+      if (r.date) e.date = r.date;
+      if (r.note.length) e.note = [e.note, ...r.note].filter(Boolean).join(' · ').slice(0, 80);
+      draw();
+      const found = [r.subject && SUBJECTS[r.subject].name, r.type && EXAM_TYPES[r.type], r.date && fmtDay(r.date)].filter(Boolean);
+      if (r.topics.length) api.addParts(r.topics);
+      setTimeout(() => toast(`📋 Erkannt: ${found.length ? found.join(', ') : 'kein Fach/Datum'} · ${plural(r.topics.length, 'Thema', 'Themen')}${found.length < 3 ? ' – bitte den Rest kurz prüfen' : ''}`, 4500), 3100);
+    };
+    $('#stoffImg').addEventListener('change', ev => { const file = ev.target.files[0]; if (file) stoffPhoto(file, applyStoff); ev.target.value = ''; });
+    $('#stoffTxtBtn').addEventListener('click', () => stoffModal('', applyStoff));
     $('#tq').addEventListener('input', drawSug);
     $('#tq').addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); addTyped(); } });
     $('#tqAdd').addEventListener('click', addTyped);
@@ -2081,6 +2106,7 @@ function renderGrades() {
   const total = avgs.length ? avgs.reduce((a, b) => a + b, 0) / avgs.length : null;
   view.innerHTML = `${planNav('noten')}
     ${total !== null ? `<div class="card center" style="margin-top:12px"><div class="muted small">Gesamtschnitt aller Fächer</div><div class="avg-big">${fmtAvg(total)}</div></div>` : ''}
+    ${forecastHTMLGrades(subs, bySub)}
     <div class="row-between"><h3>Fächer</h3><button class="btn small primary" data-act="gradeAdd">＋ Note</button></div>
     ${subs.length ? subs.map((k, i) => { const s = SUBJECTS[k], a = avgs[i], gs = bySub[k].sort((x, y) => (y.date || '').localeCompare(x.date || ''));
       return `<div class="card grade-card" style="--c:${s.color}"><div class="row-between" style="margin:0"><b>${s.icon} ${esc(s.name)}</b><span class="avg">Ø ${fmtAvg(a)} <span class="muted small">≈ ${NOTE_NAMEN[Math.min(5, Math.max(1, Math.round(a)))]}</span></span></div>
@@ -3129,6 +3155,185 @@ A.reportUnlink = async () => {
   const s = pushState(); delete s.reportTo; s.lastSig = ''; setPushState(s); toast('Wird nicht mehr geteilt'); renderReminders();
 };
 
+/* ========== Stoffzettel: Foto oder Text → Fach, Art, Datum, Themen ========== */
+const MONATE = { jaenner: 1, januar: 1, jan: 1, februar: 2, feber: 2, feb: 2, maerz: 3, mrz: 3, april: 4, apr: 4, mai: 5, juni: 6, jun: 6, juli: 7, jul: 7, august: 8, aug: 8, september: 9, sept: 9, sep: 9, oktober: 10, okt: 10, november: 11, nov: 11, dezember: 12, dez: 12 };
+const SUBJ_ALIAS = { mathe: 'mathe|mathematik|math', franz: 'franzosisch|franz|french|francais', latein: 'latein|lat', bio: 'biologie|bio|bu|biologie und umweltbildung|biologie und umweltkunde', geschichte: 'geschichte|gsk|gspb|ges|geschichte und politische bildung', englisch: 'englisch|english|engl', deutsch: 'deutsch', physik: 'physik|ph', chemie: 'chemie|ch', geo: 'geographie|geografie|gwk|geo|gw' };
+function parseStoff(text) {
+  const out = { subject: null, type: null, date: null, topics: [], note: [] };
+  const low = normT(text);
+  // Fach
+  for (const k of Object.keys(SUBJECTS)) {
+    const alias = [SUBJ_ALIAS[k], normT(SUBJECTS[k].name)].filter(Boolean).join('|');
+    if (new RegExp(`(^|[^a-z])(${alias})([^a-z]|$)`).test(low)) { out.subject = k; break; }
+  }
+  // Art
+  out.type = /(^|[^a-z])(test|lzk|lernzielkontrolle|quiz)([^a-z]|$)/.test(low) ? 'test' : /pruefung|prufung/.test(low) ? 'pruefung' : /schularbeit|(^|[^a-z])sa([^a-z]|$)/.test(low) ? 'sa' : null;
+  // Datum: 12.1. · 12.01.2027 · 12. Jänner
+  const t = todayStr(), y0 = +t.slice(0, 4);
+  const mk = (d, m, y) => {
+    if (!(d >= 1 && d <= 31 && m >= 1 && m <= 12)) return null;
+    let yy = y ? (y < 100 ? 2000 + y : y) : y0;
+    let s = `${yy}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    if (!y && s <= t) s = `${yy + 1}-${s.slice(5)}`;
+    return s > t ? s : null;
+  };
+  const m1 = text.match(/(\d{1,2})\.\s?(\d{1,2})\.(?:\s?(\d{2,4}))?/);
+  const m2 = low.match(/(\d{1,2})\.?\s*(jaenner|januar|jan|februar|feber|feb|maerz|marz|mrz|april|apr|mai|juni|jun|juli|jul|august|aug|september|sept|sep|oktober|okt|november|nov|dezember|dez)/);
+  out.date = (m1 && mk(+m1[1], +m1[2], m1[3] ? +m1[3] : 0)) || (m2 && mk(+m2[1], MONATE[m2[2].replace('marz', 'maerz')] || 0, 0)) || null;
+  // Themen: Zeilen und Aufzählungen, ohne Überschriften, Datum, Fach usw.
+  const junk = /^(stoff|stoffgebiet|stoffgebiete|themen?|inhalt|inhalte|lernstoff|schularbeit|test|prufung|pruefung|termin|datum|am|bis|fur|fuer|die|der|das|zur|zum|und|klasse|5\.?\s*klasse|liebe.*|hallo.*|viel gluck.*|lg.*)$/;
+  for (let line of text.split(/\n+/)) {
+    line = line.replace(/^\s*([-–•*·▪►✓]|\d+[.)]|[a-z][.)])\s+/i, '').replace(/\s*\([^)]*\)/g, '').trim();
+    if (!line) continue;
+    // Überschrift wie „Bio-Test am 15.12.“ oder „Die 2. Mathe-Schularbeit findet am … statt“ → keine Themen
+    const head0 = normT(line.split(':')[0]);
+    const hasSubj = Object.keys(SUBJECTS).some(k => new RegExp(`(^|[^a-z])(${[SUBJ_ALIAS[k], normT(SUBJECTS[k].name)].filter(Boolean).join('|')})`).test(head0));
+    const hasType = /(schularbeit|test|prufung|lzk|lernzielkontrolle)/.test(head0), hasDate = /\d{1,2}\.\s?\d{1,2}\.|\d{1,2}\.?\s*(jaenner|januar|februar|feber|marz|maerz|april|mai|juni|juli|august|september|oktober|november|dezember)/.test(head0);
+    if ((hasSubj || hasType) && (hasDate || (hasType && hasSubj) || /findet|statt|termin/.test(head0))) {
+      if (!line.includes(':')) continue;
+      line = line.split(':').slice(1).join(':').trim();
+      if (!line) continue;
+    }
+    if (/:/.test(line)) { const [head, ...rest] = line.split(':'); if (rest.join(':').trim()) { if (!/s\.\s*\d|seite/i.test(head)) line = rest.join(':').trim(); } else continue; }
+    if (/(^|\s)(s\.|seite|seiten|buch|ab|arbeitsheft|ah)\s*\d/i.test(line) || /\bs\.\s*\d+/i.test(line)) { out.note.push(line); continue; }
+    for (let part of line.split(/[,;]|\s+[–-]\s+/)) {
+      part = part.replace(/\(.*?\)/g, '').replace(/\d{1,2}\.\s?\d{1,2}\.(\s?\d{2,4})?/g, '').replace(/[.!?]+$/, '').trim();
+      const n = normT(part).replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+      if (n.length < 3 || n.length > 60 || junk.test(n) || /^\d+$/.test(n)) continue;
+      if (Object.keys(SUBJECTS).some(k => new RegExp(`^(${[SUBJ_ALIAS[k], normT(SUBJECTS[k].name)].filter(Boolean).join('|')})( ?(schularbeit|test|sa))?$`).test(n))) continue;
+      if (/^(schularbeit|test|sa|prufung)\b/.test(n) && n.split(' ').length <= 4) continue;
+      if (!out.topics.some(x => normT(x) === normT(part))) out.topics.push(part);
+    }
+  }
+  out.topics = out.topics.slice(0, 15);
+  return out;
+}
+function stoffModal(initial, apply) {
+  modal(`<h2>📋 Stoffzettel</h2>
+    <p class="muted small" style="margin-top:-6px">Prüf kurz den Text – du kannst ihn hier noch ändern. Danach erkennt die Lernbox Fach, Datum und Themen.</p>
+    <textarea class="input" id="stoffTxt" rows="9" placeholder="z. B.&#10;Bio-Test am 15.12.&#10;Stoff: Zelle, Mitose, Fotosynthese&#10;Buch S. 40–58">${esc(initial)}</textarea>
+    <div class="row" style="margin-top:12px"><button type="button" class="btn ghost" data-close>Abbrechen</button><button type="button" class="btn primary" id="stoffGo">Übernehmen</button></div>`,
+  (m, close) => { $('#stoffGo', m).addEventListener('click', () => { const v = $('#stoffTxt', m).value; close(); apply(parseStoff(v)); }); });
+}
+async function stoffPhoto(file, apply) {
+  const url = URL.createObjectURL(file);
+  const closeWait = modal(`<div class="center"><img class="preview-img" src="${url}" alt="" style="max-height:200px"><div class="spinner"></div><b id="ocrStat">Bild wird vorbereitet …</b>
+    <div class="progress" style="max-width:280px;margin:14px auto"><i id="ocrBar" style="width:0"></i></div><p class="muted small">Die Texterkennung läuft auf dem Gerät – das Foto wird nirgends hochgeladen.</p></div>`);
+  try {
+    const text = await recognizeImage(file, 'deu', (msg, p) => { const st = $('#ocrStat'), bar = $('#ocrBar'); if (st) st.textContent = msg; if (bar) bar.style.width = Math.round(p * 100) + '%'; });
+    closeWait();
+    if (!text.trim()) return toast('Kein Text erkannt – versuch ein schärferes Foto mit gutem Licht.', 4000);
+    stoffModal(text.trim(), apply);
+  } catch (e) { closeWait(); toast(e.message || 'Texterkennung fehlgeschlagen', 4500); }
+  finally { URL.revokeObjectURL(url); }
+}
+
+/* ========== Noten: Was brauche ich noch? & Zeugnis-Prognose ========== */
+// schlechteste Note, die bei der nächsten Arbeit (Gewicht w) noch reicht, damit der Schnitt unter ziel + 0,5 bleibt
+function neededGrade(gs, ziel, w) {
+  const W = gs.reduce((n, g) => n + (g.weight || 1), 0), sum = gs.reduce((n, g) => n + g.grade * (g.weight || 1), 0);
+  let ok = null;
+  for (let g = 1; g <= 5; g++) if ((sum + g * w) / (W + w) < ziel + 0.5) ok = g;
+  return ok;
+}
+function forecastOf(gs) {
+  const a = avgOf(gs);
+  if (a === null) return null;
+  const frac = a - Math.floor(a), base = Math.min(5, Math.max(1, Math.round(a)));
+  const close = frac >= 0.35 && frac <= 0.65 && a < 5;
+  const sorted = gs.slice().sort((x, y) => (x.date || '').localeCompare(y.date || ''));
+  const last2 = sorted.slice(-2), before = sorted.slice(0, -2);
+  const trend = before.length && last2.length ? avgOf(last2) - avgOf(before) : 0;
+  return { a, grade: base, close, between: close ? [Math.floor(a), Math.floor(a) + 1] : null, trend, risk5: a > 4.3 };
+}
+function forecastHTMLGrades(subs, bySub) {
+  if (!subs.length) return '';
+  const rows = subs.map(k => {
+    const f = forecastOf(bySub[k]), s = SUBJECTS[k], ex = upcomingExams().find(e => e.subject === k);
+    const trend = f.trend <= -0.4 ? '<span title="wird besser" style="color:#16a34a">↗</span>' : f.trend >= 0.4 ? '<span title="wird schlechter" style="color:#e5484d">↘</span>' : '';
+    const what = f.risk5 ? '⚠️ Gefahr Nicht genügend' : f.close ? `knapp zwischen ${f.between[0]} und ${f.between[1]}` : NOTE_NAMEN[f.grade];
+    return `<div><span>${s.icon} ${esc(s.name)} ${trend}<span class="muted small" style="display:block">${what}${ex ? ` · nächste ${esc(EXAM_TYPES[ex.type] || 'Arbeit')} ${countdown(computePlan(ex).daysLeft)}` : ''}</span></span>
+      <span class="row" style="gap:8px"><span class="grade-chip n${f.grade}">${f.close ? f.between.join('/') : f.grade}</span><button class="btn small" data-act="gradeNeed" data-subject="${k}">🎯</button></span></div>`;
+  }).join('');
+  return `<h3 class="section-title">🔮 Zeugnis-Prognose</h3><div class="list">${rows}</div>
+    <p class="muted small">Tippe auf 🎯, um zu sehen, welche Note du bei der nächsten Arbeit brauchst. ↗ = zuletzt besser, ↘ = zuletzt schlechter.</p>`;
+}
+A.gradeNeed = el => {
+  const k = el.dataset.subject, gs = data.grades.filter(g => g.subject === k), s = SUBJECTS[k];
+  const f = forecastOf(gs);
+  // Vorschlag: bei „knapp“ die bessere der beiden Noten, sonst eine Note besser als jetzt
+  let ziel = Math.max(1, Math.min(4, f?.close ? Math.floor(f.a) : (f?.grade || 4) - 1)), kind = upcomingExams().find(e => e.subject === k)?.type === 'test' ? 'test' : 'sa';
+  const close = modal(`<h2>🎯 ${s.icon} ${esc(s.name)}</h2><div id="needBox"></div><div class="footer-actions"><button class="btn primary" data-close>Alles klar</button></div>`, m => {
+    const draw = () => {
+      const w = GRADE_KINDS[kind][1], g = neededGrade(gs, ziel, w);
+      const res = g === null ? `<div class="feedback bad">Mit einer einzigen ${GRADE_KINDS[kind][0]} geht sich ein <b>${NOTE_NAMEN[ziel]}</b> rechnerisch nicht mehr aus – auch mit einem Sehr gut nicht. Aber: Mitarbeit, Hausübungen und mündliche Prüfungen zählen auch, und die Lehrkraft sieht die Entwicklung. Dranbleiben lohnt sich!</div>`
+        : g === 5 ? `<div class="feedback ok">Du stehst schon so gut, dass der Schnitt sogar mit einem Nicht genügend für <b>${NOTE_NAMEN[ziel]}</b> reichen würde. 😎 Trotzdem: Gut vorbereiten!</div>`
+        : `<div class="feedback ${g >= 3 ? 'ok' : 'neutral'}">Für <b>${NOTE_NAMEN[ziel]}</b> brauchst du bei der nächsten ${GRADE_KINDS[kind][0]} mindestens ein <b>${NOTE_NAMEN[g]} (${g})</b>.</div>`;
+      $('#needBox', m).innerHTML = `<p class="muted small" style="margin-top:-6px">Jetziger Schnitt: <b>Ø ${fmtAvg(f.a)}</b> aus ${plural(gs.length, 'Note', 'Noten')}</p>
+        <div class="field"><label>Welche Zeugnisnote willst du?</label><div class="segmented" style="margin-top:4px">${[1, 2, 3, 4].map(n => `<button type="button" class="${n === ziel ? 'on' : ''}" data-z="${n}">${n}</button>`).join('')}</div></div>
+        <div class="field"><label>Was kommt als Nächstes?</label><div class="segmented" style="margin-top:4px">${['sa', 'test', 'muendlich'].map(x => `<button type="button" class="${x === kind ? 'on' : ''}" data-k="${x}">${GRADE_KINDS[x][0].replace('Mündliche Prüfung', 'Mündlich')}</button>`).join('')}</div></div>
+        ${res}<p class="muted small">Gerechnet mit dem gewichteten Schnitt deiner eingetragenen Noten. Die Zeugnisnote legt aber die Lehrkraft fest – das hier ist nur ein Richtwert.</p>`;
+      m.querySelectorAll('[data-z]').forEach(b => b.addEventListener('click', () => { ziel = +b.dataset.z; draw(); }));
+      m.querySelectorAll('[data-k]').forEach(b => b.addEventListener('click', () => { kind = b.dataset.k; draw(); }));
+    };
+    draw();
+  });
+};
+
+/* ========== Lerntechnik-Tipps ========== */
+const TIPS = [
+  { id: 'verteilt', icon: '📆', title: 'Lieber verteilt als auf einmal', text: 'Wer den Stoff auf mehrere Tage verteilt, merkt ihn sich viel länger als beim Lernen am letzten Abend. Dein Lernplan macht genau das – bleib jeden Tag ein bisschen dran.' },
+  { id: 'erklaeren', icon: '🗣️', title: 'Erklär es jemand anderem', text: 'Wenn ein Fach gerade schwer fällt: Erklär das Thema laut, als wärst du die Lehrerin – deinem Haustier, einer Freundin oder dem Spiegel. Wo du stockst, ist die Lücke.' },
+  { id: 'selbst', icon: '💪', title: 'Erst selbst probieren', text: 'Die Erklärung ist super – aber versuch es zuerst 2 Minuten selbst. Auch ein falscher Versuch hilft dem Gehirn, sich die richtige Lösung danach besser zu merken.' },
+  { id: 'pause', icon: '☕', title: 'Pause machen!', text: 'Nach 25–45 Minuten lässt die Konzentration nach. 5 Minuten aufstehen, trinken, aus dem Fenster schauen – danach geht es wieder viel besser. Der Fokus-Timer hilft dabei.', href: '#/fokus' },
+  { id: 'schlaf', icon: '😴', title: 'Schlaf ist Lernzeit', text: 'Im Schlaf sortiert das Gehirn, was du tagsüber gelernt hast. Lieber jetzt schlafen gehen und morgen weitermachen – das bringt mehr als eine lange Nacht.' },
+  { id: 'abend', icon: '🌙', title: 'Kurz vor dem Schlafen wiederholen', text: '5 Minuten Wiederholung am Abend wirken wie ein Speichern-Knopf. Probier die Abend-Wiederholung auf der Startseite.' },
+  { id: 'fehler', icon: '💎', title: 'Fehler sind Gold wert', text: 'Jeder Fehler zeigt dir genau, was du noch üben musst. Schau dir deine Fehlerkarten an – die bringen dir am meisten.', href: '#/fehler' },
+  { id: 'klein', icon: '🧩', title: 'Kleine Portionen jeden Tag', text: 'Schon 10 Minuten am Tag reichen, wenn du sie jeden Tag machst. Kleine Schritte sind leichter anzufangen als ein großer Berg.' },
+  { id: 'eselsbruecke', icon: '🐴', title: 'Bau dir eine Eselsbrücke', text: 'Eine Karte will einfach nicht sitzen? Denk dir einen lustigen Satz, ein Bild oder einen Reim dazu aus – je verrückter, desto besser. Du kannst Eselsbrücken direkt bei der Karte speichern.' },
+  { id: 'abrufen', icon: '🎯', title: 'Abfragen statt nur Lesen', text: 'Durchlesen fühlt sich gut an, bringt aber wenig. Sich selbst abfragen – so wie in der Lernbox – ist eine der wirksamsten Lernmethoden überhaupt.' },
+  { id: 'handy', icon: '📵', title: 'Ablenkungen weg', text: 'Benachrichtigungen aus, andere Apps zu. Schon ein kurzer Blick aufs Handy kostet viel Konzentration. Mit dem Fokus-Timer gibt es dafür sogar doppelte Münzen.', href: '#/fokus' },
+  { id: 'laut', icon: '🔊', title: 'Vokabeln laut sprechen', text: 'Sprich Vokabeln laut aus und hör sie dir an. Was du hörst, sprichst und schreibst, bleibt dreifach im Kopf.' },
+  { id: 'mischen', icon: '🔀', title: 'Themen mischen', text: 'Statt 30 Aufgaben vom gleichen Typ: Mische verschiedene Themen. Das ist anstrengender, aber genau so ist es auch bei der Schularbeit.' },
+  { id: 'bilder', icon: '🖼️', title: 'Mach dir ein Bild', text: 'Zeichne Skizzen, Mindmaps oder Zeitleisten. Bilder merkt sich das Gehirn leichter als reinen Text – besonders in Bio und Geschichte.' },
+  { id: 'start', icon: '🚀', title: 'Mit dem Leichtesten anfangen', text: 'Keine Lust? Fang mit 5 leichten Karten an. Wenn du einmal angefangen hast, geht der Rest fast von selbst.' },
+  { id: 'belohnen', icon: '🎁', title: 'Belohn dich', text: 'Tagesziel geschafft? Gönn dir etwas – eine Folge deiner Serie, ein Spiel mit deinem Haustier oder einfach einen Snack. Das Gehirn lernt, dass Lernen sich lohnt.' },
+];
+// Welcher Tipp passt gerade? Zuerst passende (je nach Lernverhalten), sonst einer zum Durchwechseln
+function tipForToday() {
+  const t = todayStr(), seen = data.settings.tipsSeen || {}, h = new Date().getHours();
+  if (seen._today === t) return null; // heute schon gelesen
+  const recent = id => seen[id] && seen[id] > addDays(t, -10);
+  const week = sumDays(Array.from({ length: 7 }, (_, i) => addDays(t, -i)));
+  const today = dayData(t), ctx = [];
+  if (upcomingExams().some(e => { const p = computePlan(e); return p.daysLeft <= 2 && p.unseen > 15; })) ctx.push('verteilt');
+  if (Object.entries(week.s).some(([, v]) => v.a >= 15 && v.c / v.a < 0.6)) ctx.push('erklaeren');
+  if ((data.stats.mathHelped || 0) >= 10 && data.stats.mathHelped / Math.max(1, data.stats.mathCorrect) > 0.5) ctx.push('selbst');
+  if (today.t > 45 * 60) ctx.push('pause');
+  if (h >= 22 && today.a > 0) ctx.push('schlaf');
+  if (h >= 18 && today.a > 0 && !data.eveningDone?.[t]) ctx.push('abend');
+  if (data.cards.filter(isErrorCard).length > 15) ctx.push('fehler');
+  if (!currentStreak() && Object.keys(data.stats.days).length > 3) ctx.push('klein');
+  if (data.cards.some(c => (c.wrong || 0) >= 3 && !c.memo)) ctx.push('eselsbruecke');
+  const pick = ctx.find(id => !recent(id));
+  if (pick) return TIPS.find(x => x.id === pick);
+  const general = TIPS.filter(x => !recent(x.id));
+  if (!general.length) return null;
+  const n = Math.floor(new Date(t + 'T12:00').getTime() / 864e5);
+  return n % 2 ? null : general[n % general.length]; // allgemeine Tipps nur jeden 2. Tag
+}
+function tipHTML() {
+  const tip = tipForToday();
+  return tip ? `<div class="tip-card"><span class="tip-ico">${tip.icon}</span><div style="flex:1"><b>💡 Lerntipp: ${esc(tip.title)}</b><div class="small">${esc(tip.text)}</div>
+    <div class="row" style="gap:8px;margin-top:8px">${tip.href ? `<a class="btn small primary" href="${tip.href}">Ausprobieren</a>` : ''}<button class="btn small" data-act="tipOk" data-id="${tip.id}">👍 Verstanden</button></div></div></div>` : '';
+}
+A.tipOk = el => { data.settings.tipsSeen = { ...(data.settings.tipsSeen || {}), [el.dataset.id]: todayStr(), _today: todayStr() }; save(); el.closest('.tip-card')?.remove(); };
+function renderTips() {
+  setHeader('Lerntipps', '#/einstellungen');
+  view.innerHTML = `<p class="muted small">So lernst du schlauer statt länger – die Lernbox zeigt dir auf der Startseite immer wieder einen Tipp, der gerade zu dir passt.</p>
+    <div class="stack">${TIPS.map(x => `<div class="card"><b>${x.icon} ${esc(x.title)}</b><p class="small" style="margin:6px 0 0">${esc(x.text)}</p></div>`).join('')}</div>`;
+}
+
 /* ---------- Statistik ---------- */
 let statRange = 7; // 7, 30 oder 0 (= gesamt)
 const WD = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
@@ -3355,6 +3560,7 @@ function renderSettings() {
       <a class="li" href="#/haustier"><span>🐉 Lern-Haustier</span><span class="muted">›</span></a>
       <a class="li" href="#/erinnerungen"><span>🔔 Erinnerungen</span><span class="muted">${pushState().id ? 'an' : 'aus'} ›</span></a>
       <a class="li" href="#/fokus"><span>🍅 Fokus-Timer</span><span class="muted">›</span></a>
+      <a class="li" href="#/tipps"><span>💡 Lerntipps</span><span class="muted">${TIPS.length} Tipps ›</span></a>
       <a class="li" href="#/beschriften"><span>🖍️ Bilder beschriften</span><span class="muted">Bio & Geschichte ›</span></a>
       ${adventInfo() ? '<a class="li" href="#/advent"><span>🎄 Adventskalender</span><span class="muted">›</span></a>' : ''}
       <a class="li" href="#/tagebuch"><span>📜 Lerntagebuch</span><span class="muted">${(data.journal || []).length} Einträge ›</span></a>
