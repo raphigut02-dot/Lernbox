@@ -2,6 +2,7 @@ import { totalXP, bonusXP, goalFor, freezesLeft, freezeAvailable } from './store
 import { play } from './sound.js';
 import { ADVENT, ADVENT_ITEMS, ADVENT_BG, ADVENT_ORDER } from './advent.js';
 import { DIAGRAMS } from './beschriften.js';
+import { makeCards, mathTopicsIn } from './unterlagen.js';
 import { data, save, uid, todayStr, addDays, recordAnswer, levelInfo, BADGES, currentStreak, exportJSON, importJSON, resetAll, checkBadges } from './store.js';
 import { isDue, applyAnswer, newCard, MAX_BOX } from './srs.js';
 import { TOPICS, checkNumber } from './mathgen.js';
@@ -149,7 +150,7 @@ function route() {
   if (canSpeak()) speechSynthesis.cancel();
   S = null;
   setFocus(false);
-  const tab = !p0 ? 'start' : (p0 === 'fach' && p1 === 'mathe') || p0 === 'mathe' || p0 === 'funktionen' ? 'mathe' : ['aufgaben', 'noten', 'stundenplan', 'probe', 'rueckblick'].includes(p0) ? 'plan' : p0 === 'bericht' ? 'erfolge' : p0;
+  const tab = !p0 ? 'start' : (p0 === 'fach' && p1 === 'mathe') || p0 === 'mathe' || p0 === 'funktionen' ? 'mathe' : ['aufgaben', 'noten', 'stundenplan', 'probe', 'rueckblick', 'unterlagen'].includes(p0) ? 'plan' : p0 === 'bericht' ? 'erfolge' : p0;
   document.querySelectorAll('.tabbar a').forEach(a => a.classList.toggle('active', a.dataset.tab === tab));
   window.scrollTo(0, 0);
   switch (p0) {
@@ -178,6 +179,7 @@ function route() {
     case 'erinnerungen': return renderReminders();
     case 'advent': return renderAdvent();
     case 'tipps': return renderTips();
+    case 'unterlagen': return startUnterlagen(p1);
     case 'beschriften': return p1 ? startLabel(p1) : renderLabelList();
     case 'funktionen': return startFunc(p1 || 'entdecken');
     case 'rueckblick': return renderReview(p1);
@@ -1116,7 +1118,7 @@ function examCardHTML(e, p) {
     ${examForecast(e, p)}
     <div class="chips-row">${decks.map(d => `<span class="tchip">${esc(d.name)}</span>`).join('')}${(e.topics || []).map(t => `<span class="tchip">📐 ${esc(topicName(t))}</span>`).join('')}</div>
     ${!p.isExamDay ? `<details class="days"><summary>Plan bis zur ${esc(EXAM_TYPES[e.type] || 'Schularbeit')} (${plural(p.days.length, 'Lerntag', 'Lerntage')})</summary><ul>${days}</ul></details>` : ''}
-    <div class="row" style="justify-content:flex-end;margin-top:8px;flex-wrap:wrap"><a class="btn small primary" href="#/probe/${e.id}">📝 Probe-Schularbeit</a><a class="btn small" href="#/plan/bearbeiten/${e.id}">Bearbeiten</a><button class="btn small danger" data-act="deleteExam" data-id="${e.id}">Löschen</button></div>
+    <div class="row" style="justify-content:flex-end;margin-top:8px;flex-wrap:wrap"><a class="btn small primary" href="#/unterlagen/${e.id}">📸 Unterlagen</a><a class="btn small primary" href="#/probe/${e.id}">📝 Probe-Schularbeit</a><a class="btn small" href="#/plan/bearbeiten/${e.id}">Bearbeiten</a><button class="btn small danger" data-act="deleteExam" data-id="${e.id}">Löschen</button></div>
   </div>`;
 }
 
@@ -1283,6 +1285,7 @@ function renderExamForm(id) {
           <button type="button" class="btn primary" id="tqAdd" style="flex:none">＋</button></div>
         <div id="tqSug"></div>
         <div id="tqSel" class="tsel"></div>
+        <button type="button" class="btn" id="untGo" style="width:100%;margin-top:10px">📸 Aus meinen Unterlagen (Buch, Heft, Arbeitsblatt fotografieren)</button>
         <p class="muted small" style="margin:8px 0 0">Mehrere Themen mit Komma trennen. Steht ein Thema nicht im Lehrplan, legt die Lernbox automatisch Lernkarten dazu an – aus passenden Lehrplan-Karten und Wikipedia.</p>
       </div>
       <details class="tall" ${sel.size ? '' : 'open'}><summary>📚 Alle Themen in ${esc(s.name)} zum Antippen</summary><div id="tqAll" class="tchips"></div></details>
@@ -1373,11 +1376,14 @@ function renderExamForm(id) {
       drawSel();
     });
     drawSel();
+    let goUnt = false;
+    $('#untGo').addEventListener('click', () => { goUnt = true; f.requestSubmit(); });
     f.addEventListener('submit', ev => {
       ev.preventDefault(); read();
+      const toUnt = goUnt; goUnt = false;
       if (!e.date || e.date <= todayStr()) return toast('Bitte ein Datum in der Zukunft wählen.');
       if ($('#tq').value.trim()) { addTyped(); read(); }
-      if (!sel.size) return toast('Wähle mindestens ein Thema aus.');
+      if (!sel.size && !toUnt) return toast('Wähle mindestens ein Thema aus – oder fotografiere deine Unterlagen.');
       // Lehrplan-Stapel laden und neue Themen anlegen
       const fresh = [];
       for (const k of [...sel]) {
@@ -1392,10 +1398,11 @@ function renderExamForm(id) {
         }
       }
       e.deckIds = [...new Set(e.deckIds)];
+      const examId = existing?.id || uid();
       if (existing) Object.assign(existing, e, { upd: Date.now() });
-      else data.exams.push({ ...e, id: uid(), created: Date.now(), createdDay: todayStr() });
+      else data.exams.push({ ...e, id: examId, created: Date.now(), createdDay: todayStr() });
       for (const c of data.cards) if (e.deckIds.includes(c.deckId)) capDueForExams(c);
-      save(); toast(existing ? 'Gespeichert' : '📅 Lernplan erstellt'); go('#/plan');
+      save(); toast(existing ? 'Gespeichert' : '📅 Lernplan erstellt'); go(toUnt ? '#/unterlagen/' + examId : '#/plan');
       // Neue Themen im Hintergrund mit Wikipedia-Karten füllen
       for (const r of fresh) {
         if (!r.wiki) { toast(`✨ „${r.deck.name}“ angelegt${r.copied ? ` mit ${plural(r.copied, 'Karte', 'Karten')}` : ''} – ergänze die Vokabeln am besten per Foto.`, 5000); continue; }
@@ -2267,6 +2274,7 @@ function subjectExtrasHTML(k) {
   const items = [];
   if (cardsOfSubject(k).length || k === 'mathe') items.push(`<a class="action" href="#/probe/fach:${k}">📝 Probe-Schularbeit<small>mit Zeitlimit & Note</small></a>`);
   if (k === 'franz' || k === 'latein') items.push(`<a class="action" href="#/verben/${k}">🔤 Verben konjugieren<small>${k === 'franz' ? 'Présent, Passé composé …' : 'Präsens, Perfekt, Passiv …'}</small></a>`);
+  items.unshift(`<a class="action primary" href="#/unterlagen/fach:${k}">📸 Aus Unterlagen lernen<small>Buch, Heft, Arbeitsblatt fotografieren</small></a>`);
   if (k === 'geschichte') items.push(`<a class="action" href="#/zeitstrahl">⏳ Zeitstrahl-Spiel<small>Ereignisse ordnen</small></a>`);
   if (DIAGRAMS.some(d => d.subject === k)) items.push(`<a class="action" href="#/beschriften">🖍️ Bilder beschriften<small>${DIAGRAMS.filter(d => d.subject === k).map(d => d.title.replace(/^(Die|Das|Der) /, '')).join(', ')}</small></a>`);
   if (cardsOfSubject(k).some(isErrorCard)) items.push(`<a class="action" href="#/lernen/fehler:${k}">🔁 Fehler üben<small>${plural(cardsOfSubject(k).filter(isErrorCard).length, 'Karte', 'Karten')}</small></a>`);
@@ -3349,6 +3357,121 @@ function renderTips() {
   view.innerHTML = `<p class="muted small">So lernst du schlauer statt länger – die Lernbox zeigt dir auf der Startseite immer wieder einen Tipp, der gerade zu dir passt.</p>
     <div class="stack">${TIPS.map(x => `<div class="card"><b>${x.icon} ${esc(x.title)}</b><p class="small" style="margin:6px 0 0">${esc(x.text)}</p></div>`).join('')}</div>`;
 }
+
+/* ========== Unterlagen fotografieren → Lernkarten (Buch, Heft, Arbeitsblatt) ========== */
+function untTarget(target) {
+  if (target?.startsWith('fach:')) { const k = target.slice(5); return SUBJECTS[k] ? { subject: k, exam: null, title: SUBJECTS[k].name, back: '#/fach/' + k } : null; }
+  const e = examById(target);
+  return e && SUBJECTS[e.subject] ? { subject: e.subject, exam: e, title: examTitle(e) + ' · ' + fmtDay(e.date), back: '#/plan' } : null;
+}
+function startUnterlagen(target) {
+  const t = untTarget(target);
+  if (!t) return go('#/plan');
+  setHeader('Unterlagen', t.back, SUBJECTS[t.subject].color);
+  S = { kind: 'unterlagen', target, ...t, pages: [], removed: new Set(), edits: {}, math: null, only: true };
+  renderUnterlagen();
+}
+// Karten aus allen Seiten; Bearbeitungen/Löschungen hängen am ursprünglichen Fragetext
+function untResult() {
+  const text = S.pages.filter(p => !p.busy).map(p => p.text || '').join('\n\n');
+  const r = makeCards(text, { foreign: !!SUBJECTS[S.subject].foreign });
+  if (S.subject === 'mathe') {
+    const found = mathTopicsIn(text, MATH_SYN);
+    S.mathFound = found;
+    if (S.math === null && !S.pages.some(p => p.busy)) S.math = new Set(found);
+  }
+  return { mode: r.mode, list: r.cards.map(([f, b]) => ({ key: f, f: S.edits[f]?.[0] ?? f, b: S.edits[f]?.[1] ?? b })).filter(c => !S.removed.has(c.key)) };
+}
+function renderUnterlagen() {
+  const busy = S.pages.some(p => p.busy), r = S.pages.length ? untResult() : null, s = SUBJECTS[S.subject];
+  const pages = S.pages.map((p, i) => `<div class="unt-page"><span>📄 Seite ${i + 1}</span>
+    <span class="muted small" id="untSt${i}" style="flex:1">${p.busy ? esc(p.status) : p.error ? '⚠️ ' + esc(p.error) : (p.text || '').trim() ? `${(p.text.match(/\S+/g) || []).length} Wörter erkannt` : 'kein Text erkannt'}</span>
+    ${p.busy ? '<span class="spinner small"></span>' : `<button class="btn small" data-act="untView" data-i="${i}">Text</button><button class="btn small danger" data-act="untDel" data-i="${i}">✕</button>`}</div>`).join('');
+  const mathChips = S.subject === 'mathe' && r ? `<h3 class="section-title">🧮 Rechenübungen dazu</h3>
+    <div class="tchips" style="margin-top:0">${TOPICS.filter(t => (S.mathFound || []).includes(t.id) || S.math?.has(t.id)).map(t => `<button class="tchip ${S.math?.has(t.id) ? 'on' : ''}" data-act="untMath" data-id="${t.id}">${t.icon} ${t.name.replace('­', '')}</button>`).join('') || '<span class="muted small">In den Unterlagen wurde kein Rechenthema erkannt.</span>'}
+    <button class="tchip" data-act="untMathAll">＋ andere</button></div>` : '';
+  const preview = r ? `<h3 class="section-title">✨ ${plural(r.list.length, 'Frage', 'Fragen')} erstellt${r.mode === 'vokabel' ? ' (Vokabeln)' : ''}</h3>
+    ${mathChips}
+    ${S.exam ? `<label class="li check card" style="margin:10px 0;display:flex;gap:12px;align-items:center"><span style="flex:1"><b>Nur aus meinen Unterlagen lernen</b><br><span class="muted small">Lehrplan- und andere Karten fallen aus dem Lernplan dieser ${esc(EXAM_TYPES[S.exam.type] || 'Schularbeit')} – sie bleiben aber gespeichert.</span></span><input type="checkbox" id="untOnly" ${S.only ? 'checked' : ''}></label>` : ''}
+    ${busy ? '<p class="muted small">⏳ Weitere Seiten werden noch gelesen …</p>' : ''}
+    <div class="unt-cards">${r.list.map(c => `<div class="unt-card"><button class="unt-q" data-act="untEdit" data-k="${esc(c.key)}"><span>${esc(c.f)}</span><b>${esc(c.b)}</b></button><button class="unt-x" data-act="untRm" data-k="${esc(c.key)}" aria-label="Frage löschen">✕</button></div>`).join('')
+      || '<div class="card muted small">Aus diesem Text konnten keine Fragen gemacht werden. Tipp: Seite gerade und mit gutem Licht fotografieren – oder mit „Text“ nachsehen, was erkannt wurde.</div>'}</div>
+    <p class="muted small">Tippfehler vom Foto? Tippe auf eine Frage, um sie zu korrigieren. Unpassende Fragen löschst du mit ✕.</p>
+    <div class="sticky-save"><button class="btn primary" data-act="untSave" ${busy || !(r.list.length || S.math?.size) ? 'disabled' : ''}>${busy ? 'Bitte warten …' : `Speichern & lernen (${r.list.length})`}</button></div>` : '';
+  view.innerHTML = `<div class="card"><b>📸 ${esc(S.title)}</b><p class="small" style="margin:6px 0 0">Fotografiere die Buchseiten, deine Mitschrift oder Arbeitsblätter – genau den Stoff, der kommt. Die Lernbox macht daraus automatisch Fragen${S.exam ? ' für deinen Lernplan' : ''}.</p></div>
+    <div class="source-grid" style="margin-top:12px">
+      <label class="source"><span>📷</span>Seiten fotografieren<small>auch mehrere auf einmal</small><input type="file" accept="image/*" multiple id="untImg" hidden></label>
+      <button class="source" data-act="untPaste"><span>📋</span>Text einfügen<small>z. B. aus einem Dokument</small></button>
+    </div>
+    ${pages ? `<div class="unt-pages">${pages}</div>` : `<div class="hint-box"><p>🔒 Die Fotos werden nur auf dem Gerät gelesen und nirgends hochgeladen. Gedruckte Seiten klappen am besten. Bei Handschrift: deutlich schreiben, gutes Licht, Blatt gerade fotografieren.</p></div>`}
+    ${preview}`;
+  $('#untImg').addEventListener('change', ev => { const files = [...ev.target.files]; ev.target.value = ''; if (files.length) untOCR(files); });
+  $('#untOnly')?.addEventListener('change', ev => { S.only = ev.target.checked; });
+}
+async function untOCR(files) {
+  const session = S, lang = SUBJECTS[S.subject].lang || 'deu';
+  const pgs = files.map(f => ({ file: f, busy: true, status: 'wartet …', text: '' }));
+  S.pages.push(...pgs); renderUnterlagen();
+  for (const p of pgs) {
+    if (S !== session) return;
+    try {
+      p.text = await recognizeImage(p.file, lang, (msg, pr) => {
+        p.status = `${msg} ${Math.round(pr * 100)} %`;
+        const el = document.getElementById('untSt' + session.pages.indexOf(p)); if (el) el.textContent = p.status;
+      });
+    } catch (e) { p.error = e.message || 'Texterkennung fehlgeschlagen'; }
+    p.busy = false; delete p.file;
+    if (S === session) renderUnterlagen();
+  }
+}
+A.untPaste = () => modal(`<h2>📋 Text einfügen</h2><textarea class="input" id="untTxt" rows="10" placeholder="Text aus Buch, Heft oder Arbeitsblatt …"></textarea>
+  <div class="row" style="margin-top:12px"><button class="btn ghost" data-close>Abbrechen</button><button class="btn primary" id="untTxtOk">Übernehmen</button></div>`,
+  (m, close) => $('#untTxtOk', m).addEventListener('click', () => { const v = $('#untTxt', m).value.trim(); close(); if (v && S?.kind === 'unterlagen') { S.pages.push({ text: v }); renderUnterlagen(); } }));
+A.untView = el => {
+  const p = S.pages[+el.dataset.i];
+  modal(`<h2>📄 Seite ${+el.dataset.i + 1}</h2><p class="muted small" style="margin-top:-6px">So wurde der Text erkannt. Du kannst Fehler hier verbessern.</p>
+    <textarea class="input" id="untTxt" rows="12">${esc(p.text || '')}</textarea>
+    <div class="row" style="margin-top:12px"><button class="btn ghost" data-close>Abbrechen</button><button class="btn primary" id="untTxtOk">Speichern</button></div>`,
+  (m, close) => $('#untTxtOk', m).addEventListener('click', () => { p.text = $('#untTxt', m).value; close(); renderUnterlagen(); }));
+};
+A.untDel = el => { S.pages.splice(+el.dataset.i, 1); S.math = null; renderUnterlagen(); };
+A.untRm = el => { S.removed.add(el.dataset.k); renderUnterlagen(); };
+A.untEdit = el => {
+  const k = el.dataset.k, cur = untResult().list.find(c => c.key === k);
+  if (!cur) return;
+  modal(`<h2>Frage bearbeiten</h2><div class="field"><label>Frage (Lücke mit _____)</label><textarea class="input" id="uf" rows="3">${esc(cur.f)}</textarea></div>
+    <div class="field"><label>Richtige Antwort</label><input class="input" id="ub" value="${esc(cur.b)}"></div>
+    <div class="row"><button class="btn ghost" data-close>Abbrechen</button><button class="btn primary" id="uok">Speichern</button></div>`,
+  (m, close) => $('#uok', m).addEventListener('click', () => { const f = $('#uf', m).value.trim(), b = $('#ub', m).value.trim(); if (f && b) S.edits[k] = [f, b]; close(); renderUnterlagen(); }));
+};
+A.untMath = el => { S.math = S.math || new Set(); S.math.has(el.dataset.id) ? S.math.delete(el.dataset.id) : S.math.add(el.dataset.id); renderUnterlagen(); };
+A.untMathAll = () => modal(`<h2>🧮 Rechenübungen</h2><div class="tchips">${TOPICS.map(t => `<button class="tchip ${S.math?.has(t.id) ? 'on' : ''}" data-id="${t.id}">${t.icon} ${t.name.replace('­', '')}</button>`).join('')}</div>
+  <div class="footer-actions"><button class="btn primary" data-close>Fertig</button></div>`,
+  (m) => m.addEventListener('click', ev => { const b = ev.target.closest('[data-id]'); if (!b) return; S.math = S.math || new Set(); S.math.has(b.dataset.id) ? S.math.delete(b.dataset.id) : S.math.add(b.dataset.id); b.classList.toggle('on'); renderUnterlagen(); }));
+A.untSave = () => {
+  if (S?.kind !== 'unterlagen' || S.pages.some(p => p.busy)) return;
+  const r = untResult(), { subject, exam } = S;
+  let deck = null;
+  if (r.list.length) {
+    const n = data.decks.filter(d => d.photos && (exam ? d.examId === exam.id : d.subject === subject && !d.examId)).length;
+    deck = { id: uid(), subject, name: `📸 ${exam ? examTitle(exam) + ' ' + fmtDay(exam.date) : 'Unterlagen ' + fmtDay(todayStr())}${n ? ` (Teil ${n + 1})` : ''}`, type: r.mode, dir: 'vor', created: Date.now(), photos: true, examId: exam?.id || null };
+    data.decks.push(deck);
+    for (const c of r.list) data.cards.push(newCard(deck.id, c.f, c.b, uid()));
+    data.stats.photoImports = (data.stats.photoImports || 0) + 1;
+  }
+  if (exam) {
+    const only = S.only, mt = [...(S.math || [])];
+    const keep = only ? exam.deckIds.filter(id => deckById(id)?.photos) : exam.deckIds;
+    exam.deckIds = [...new Set([...keep, ...(deck ? [deck.id] : [])])];
+    if (subject === 'mathe') exam.topics = only && mt.length ? mt : [...new Set([...(exam.topics || []), ...mt])];
+    else if (only) exam.topics = [];
+    exam.upd = Date.now();
+    if (deck) for (const c of cardsOfDeck(deck.id)) capDueForExams(c);
+  }
+  const b = checkBadges(); save(); handleEvents({ badges: b });
+  toast(`📸 ${plural(r.list.length, 'Frage', 'Fragen')} gespeichert${exam ? ' – der Lernplan ist angepasst' : ''}`, 3500);
+  go(exam ? '#/plan' : deck ? '#/stapel/' + deck.id : '#/fach/' + subject);
+};
 
 /* ---------- Statistik ---------- */
 let statRange = 7; // 7, 30 oder 0 (= gesamt)

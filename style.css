@@ -686,3 +686,14 @@ label.seg input:checked + span { background: var(--card); color: var(--text); fo
 #stoffTxt { font-size: 15px; line-height: 1.4; resize: vertical; }
 .tip-card { display: flex; gap: 12px; align-items: flex-start; margin-top: 12px; padding: 14px 16px; border-radius: var(--radius); background: color-mix(in srgb, #f59e0b 14%, var(--card)); box-shadow: var(--shadow); }
 .tip-card .tip-ico { font-size: 30px; line-height: 1; }
+
+/* ---------- Unterlagen ---------- */
+.unt-pages { display: grid; gap: 6px; margin-top: 12px; }
+.unt-page { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 14px; background: var(--card); box-shadow: var(--shadow); }
+.spinner.small { width: 18px; height: 18px; border-width: 3px; margin: 0; }
+.unt-cards { display: grid; gap: 6px; }
+.unt-card { display: flex; gap: 6px; align-items: stretch; }
+.unt-q { flex: 1; text-align: left; border: 0; background: var(--card); box-shadow: var(--shadow); color: var(--text); font: inherit; font-size: 14.5px; padding: 10px 12px; border-radius: 14px; cursor: pointer; }
+.unt-q span { display: block; }
+.unt-q b { display: block; margin-top: 4px; color: var(--accent); font-size: 14px; }
+.unt-x { border: 0; background: var(--card-2); color: var(--muted); border-radius: 14px; width: 42px; cursor: pointer; font-size: 16px; }
