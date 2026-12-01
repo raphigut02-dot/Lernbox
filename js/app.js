@@ -3753,6 +3753,26 @@ document.addEventListener('keydown', e => {
   else if (S.answered) { e.preventDefault(); A.learnNext(); }
 });
 
+/* ---------- Stundenplan der 5C (einmalig eintragen, Fächer anpassen) ---------- */
+// Nur Fächer, für die man lernt – Kunst und Sport bleiben weg. 1 = Montag … 5 = Freitag, in Stunden-Reihenfolge.
+const TT_5C = {
+  1: ['bio', 'musik', 'englisch', 'mathe'],
+  2: ['franz', 'religion', 'bio', 'latein', 'gwb', 'musik'],
+  3: ['franz', 'latein', 'englisch', 'mathe', 'deutsch', 'informatik'],
+  4: ['deutsch', 'mathe', 'gwb', 'informatik', 'religion'],
+  5: ['latein', 'franz', 'deutsch', 'englisch'],
+};
+if (!data.settings.ttPreset5c) {
+  const inPlan = [...new Set(Object.values(TT_5C).flat())];
+  // Geschichte steht nicht im Stundenplan → ausblenden (Karten bleiben), außer es ist noch eine Schularbeit eingetragen
+  const keepGesch = upcomingExams().some(e => e.subject === 'geschichte');
+  const keys = [...new Set([...inPlan, ...activeKeys().filter(k => k !== 'geschichte' || keepGesch)])];
+  data.settings.subjects = keys.filter(k => SUBJECTS[k]);
+  data.timetable = { days: TT_5C, upd: Date.now() };
+  data.settings.ttPreset5c = 1;
+  save();
+}
+
 /* ---------- Start ---------- */
 window.addEventListener('hashchange', route);
 route();
