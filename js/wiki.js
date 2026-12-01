@@ -47,3 +47,28 @@ export async function wikiSummary(title) {
     url: j.content_urls?.mobile?.page || j.content_urls?.desktop?.page || `${API}/wiki/${encodeURIComponent(title)}`,
   };
 }
+
+// Einleitung eines passenden Artikels (für automatisch angelegte Themen).
+// hint = Fach (z. B. „Biologie“), damit bei mehrdeutigen Begriffen der richtige Artikel kommt.
+const normW = s => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+export async function wikiIntro(term, hint) {
+  const words = normW(term).split(/[^a-z0-9ß]+/).filter(w => w.length >= 4);
+  const relevant = title => !words.length || words.some(w => normW(title).includes(w.slice(0, Math.max(4, w.length - 2))));
+  // Kandidaten: Suche mit Fach + ohne Fach + der Begriff selbst; genau passende Titel zuerst
+  const found = [];
+  for (const q of [hint ? `${term} ${hint}` : null, term].filter(Boolean)) found.push(...(await wikiSearch(q)).slice(0, 4));
+  const exact = t => normW(t.replace(/\s*\(.*\)$/, '')) === normW(term);
+  const cands = [...new Set([...found.filter(exact), term, ...found])].filter(relevant);
+  {
+    for (const t of cands.slice(0, 6)) {
+      // Einleitung + erste Abschnitte (ca. 6000 Zeichen); Überschriften und Listen fallen weg
+      const r = await fetch(`${API}/w/api.php?action=query&prop=extracts|pageprops&explaintext=1&exsectionformat=plain&redirects=1&format=json&origin=*&titles=${encodeURIComponent(t)}`);
+      if (!r.ok) continue;
+      const p = Object.values((await r.json()).query?.pages || {})[0];
+      if (!p || p.missing !== undefined || p.pageprops?.disambiguation !== undefined || (p.extract || '').length < 150) continue;
+      const paras = p.extract.slice(0, 15000).split('\n').map(l => l.trim()).filter(l => /[.!?]$/.test(l) && l.split(' ').length >= 6);
+      return { title: p.title, text: paras.join(' '), paras, url: `${API}/wiki/${encodeURIComponent(p.title.replace(/ /g, '_'))}` };
+    }
+  }
+  return null;
+}

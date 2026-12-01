@@ -8,7 +8,7 @@ import { TOPICS, checkNumber } from './mathgen.js';
 import { createPad } from './pad.js';
 import { EXPLAIN, explainKey } from './erklaerung.js';
 import { speak, langFor, canSpeak } from './speech.js';
-import { wikiTerm, wikiSearch, wikiSummary } from './wiki.js';
+import { wikiTerm, wikiSearch, wikiSummary, wikiIntro } from './wiki.js';
 import { hostSync, joinSync, errorText } from './sync.js';
 import { frTask, laTask, FR_TENSES, LA_TENSES, frGenerate, laGenerate, LA_KLASSEN } from './konjugation.js';
 import { pickEvents, yearText } from './zeitstrahl.js';
@@ -355,6 +355,7 @@ function renderDeck(id) {
       <div class="txt"><div>${esc(c.front)}</div><div>${esc(c.back)}</div></div>${speakBtn(c.front, dl)}
       <div class="dots" title="Lernfortschritt">${Array.from({ length: MAX_BOX }, (_, i) => `<i class="${i < c.box ? 'on' : ''}"></i>`).join('')}</div></div>`).join('');
   view.innerHTML = `
+    ${d.auto ? `<div class="feedback neutral small" style="margin:0 0 12px">✨ Automatisch angelegt${d.source ? ` – Lückentexte aus <a href="${esc(d.source)}" target="_blank" rel="noopener">Wikipedia: ${esc(d.sourceTitle || d.name)}</a>` : ''}. Tippe auf eine Karte, um sie zu ändern, oder ergänze Karten per Foto aus dem Buch.</div>` : ''}
     <div class="stats-row"><div class="stat"><b>${cards.length}</b><span>Karten</span></div><div class="stat"><b>${due}</b><span>heute dran</span></div><div class="stat"><b>${sure}</b><span>sitzen sicher</span></div></div>
     <div class="actions-grid">
       <a class="action primary" href="#/lernen/${id}">🃏 Lernen<small>${due ? plural(due, 'Karte', 'Karten') + ' dran' : fresh ? fresh + ' neu' : 'Alles erledigt'}</small></a>
@@ -1129,6 +1130,125 @@ A.deleteExam = el => {
   data.exams = data.exams.filter(x => x.id !== e.id); save(); renderPlan();
 };
 
+/* ---------- Themen für Schularbeiten: Suche, Lehrplan, automatisch neue Themen ---------- */
+const normT = s => noAcc(String(s).toLowerCase()).replace(/ß/g, 'ss').replace(/[­]/g, '');
+// Zusätzliche Suchwörter für die Mathe-Übungen
+const MATH_SYN = {
+  quadratisch: 'quadratische gleichung mitternachtsformel lösungsformel parabel x²', gleichungen: 'lineare gleichung umformen gleichung lösen',
+  systeme: 'gleichungssystem zwei variablen einsetzungsverfahren gleichsetzungsverfahren additionsverfahren', funktionen: 'lineare funktion gerade steigung graph k d',
+  trigo: 'trigonometrie sinus cosinus tangens sin cos tan winkel dreieck einheitskreis', vektoren: 'vektor vektoren pfeil betrag', potenzen: 'potenz hochzahl exponent zehnerpotenz wurzel',
+  binaer: 'zahlensystem binär dual hexadezimal stellenwert', teiler: 'ggt kgv teiler vielfache primzahl primfaktor', text: 'textaufgabe sachaufgabe anwendung',
+  brueche: 'bruch brüche bruchrechnen kürzen erweitern', prozent: 'prozent prozentrechnung zinsen rabatt', pythagoras: 'pythagoras rechtwinkliges dreieck hypotenuse kathete',
+};
+// Alles, was für ein Fach als Thema in Frage kommt
+function topicCatalog(subject) {
+  const items = [];
+  for (const d of data.decks.filter(x => x.subject === subject)) {
+    const cs = cardsOfDeck(d.id);
+    items.push({ key: 'd:' + d.id, label: d.name, icon: '🃏', sub: plural(cs.length, 'Karte', 'Karten'), cards: cs.map(c => [c.front, c.back]) });
+  }
+  for (const def of LP[subject]?.decks || []) if (!data.decks.some(x => x.lp === def.key))
+    items.push({ key: 'lp:' + def.key, label: def.name, icon: '📚', sub: `Lehrplan · ${def.cards.length} Karten`, cards: def.cards });
+  if (subject === 'mathe') for (const t of TOPICS) items.push({ key: 't:' + t.id, label: t.name.replace('­', ''), icon: t.icon, sub: 'Übungsaufgaben', syn: MATH_SYN[t.id] || '', cards: [] });
+  return items;
+}
+// Suche: zuerst Namen, dann Inhalt der Karten
+function topicSearch(subject, q) {
+  const n = normT(q).trim();
+  if (n.length < 2) return [];
+  const words = n.split(/\s+/);
+  const out = [];
+  for (const it of topicCatalog(subject)) {
+    const name = normT(it.label), syn = normT(it.syn || '');
+    let score = 0, hit = '';
+    if (name === n) score = 120;
+    else if (name.startsWith(n)) score = 100;
+    else if (name.includes(n)) score = 80;
+    else if (words.every(w => name.split(/[^a-z0-9]+/).some(x => x.startsWith(w)))) score = 70;
+    else if (syn && words.every(w => syn.includes(w))) score = 60;
+    else {
+      const c = it.cards.find(([f, b]) => (' ' + normT(f + ' ' + b)).replace(/[^a-z0-9]+/g, ' ').includes(' ' + n));
+      if (c) { score = 30; hit = c[0]; }
+    }
+    if (score) out.push({ ...it, score, hit });
+  }
+  return out.sort((a, b) => b.score - a.score).slice(0, 6);
+}
+// Neues Thema anlegen: passende Karten aus Lehrplan/Stapeln übernehmen, Rest aus Wikipedia
+const NO_WIKI = /\b(lektion|unit|vokabel|vokabeln|kapitel|seite|seiten|buch|arbeitsblatt|übung|s\.)\b|\d+\s*[-–]\s*\d+/i;
+function createAutoTopic(subject, name) {
+  const s = SUBJECTS[subject], n = normT(name);
+  const d = { id: uid(), subject, name, type: s.foreign && NO_WIKI.test(name) ? 'vokabel' : 'frage', dir: 'vor', created: Date.now(), auto: true };
+  data.decks.push(d);
+  const seen = new Set();
+  const pool = [...(LP[subject]?.decks || []).flatMap(x => x.cards), ...cardsOfSubject(subject).map(c => [c.front, c.back])];
+  let copied = 0;
+  for (const [f, b] of pool) {
+    if (copied >= 15 || n.length < 4 || seen.has(f) || !normT(f + ' ' + b).includes(n)) continue;
+    seen.add(f); data.cards.push(newCard(d.id, f, b, uid())); copied++;
+  }
+  return { deck: d, copied, wiki: !NO_WIKI.test(name) };
+}
+// Lückentext-Karten aus der Wikipedia-Einleitung (kurze, prüfbare Antworten – kein Schummeln möglich)
+function wikiCards(intro) {
+  const DOT = '․'; // Punkt in Abkürzungen schützen, damit „v. Chr.“ keinen Satz zerschneidet
+  const clean = t => t.replace(/\s*\([^()]*\)/g, '').replace(/\s*\[[^\]]*\]/g, '').replace(/\s+/g, ' ')
+    .replace(/\b(v|n|z|u|d|s|o|a|h|B|Chr|bzw|ca|etc|Jh|Jhd|St|Nr|vgl|sog|usw|Mio|Mrd|Hl|hl|Dr|Prof|[A-ZÄÖÜ])\./g, `$1${DOT}`)
+    .replace(/(^|\s)(\d{1,2})\.(?= \S)/g, `$1$2${DOT}`); // Ordnungszahlen wie „3. Jahrhundert“
+  const restore = x => x.split(DOT).join('.');
+  const text = clean(intro.text);
+  // Sätze, die ohne den Satz davor unverständlich sind („Diese …“, „Sie …“), und sehr lange Sätze weglassen
+  const NEEDS_CONTEXT = /^(Diese[rsmn]?|Dies|Sie|Er|Es|Seine?[rsmn]?|Ihre?[rsmn]?|Dabei|Dazu|Daher|Darauf|Danach|Hier|Dort|Damit|Deshalb|Dadurch|Außerdem|Zudem|Ebenso|Auch|Durch\s+(die|den|das))\b/;
+  const okSent = (x, first) => { const w = x.split(' ').length; return w >= 6 && w <= 32 && /^[A-ZÄÖÜ0-9„"]/.test(x) && (first || !NEEDS_CONTEXT.test(x)); };
+  // Einleitung ganz, danach aus jedem Absatz die ersten beiden Sätze (dort steht meist das Wichtigste)
+  const paras = intro.paras?.length ? intro.paras : [intro.text];
+  const sents = paras.flatMap((p, pi) => splitSentences(clean(p)).map(restore).filter((x, i) => okSent(x, pi === 0 && i === 0)).slice(0, pi === 0 ? 6 : 2)).slice(0, 24);
+  const cards = [], title = intro.title.replace(/\s*\(.*\)$/, ''), tn = normT(title);
+  if (sents[0] && normT(sents[0]).includes(tn)) {
+    const front = sents[0].replace(new RegExp(title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), '_____');
+    if (front.includes('_____')) cards.push([front, title]);
+  }
+  // Lücke wählen: Jahreszahlen, Namen und Fachbegriffe, die im Text öfter vorkommen – keine Allerweltswörter
+  const GENERIC = new Set(normT('Wesentlichen Allgemeinen Aktivitäten Bezeichnung Bezeichnungen Folgejahr Verlauf Rahmen Laufe Zusammenhang Bereich Bereiche Teil Teile Form Formen Weise Ende Anfang Beginn Mitte Folge Folgen Grund Gründe Regel Gegensatz Jahrhundert Jahrhunderts Jahre Jahren Jahr Zeit Zeiten Beispiel Begriff Begriffe Menschen Personen Gruppe Gruppen Art Arten Fall Fälle Bedeutung Rolle Möglichkeit Aufgabe Aufgaben Ergebnis Seite Seiten Stelle Anzahl Mehrheit Großteil Gebiet Gebiete Entwicklung Situation Verhältnis Ausnahme Hälfte').split(' '));
+  const freq = {};
+  for (const w of text.match(/\p{L}{5,}/gu) || []) { const k = normT(w).slice(0, 6); freq[k] = (freq[k] || 0) + 1; }
+  const pick = s => {
+    const toks = tokenize(s);
+    let best = -1, score = 0;
+    toks.forEach((t, j) => {
+      const w = wordCore(t), n = normT(w);
+      let sc = 0;
+      if (/^\d{3,4}$/.test(w)) sc = 60;
+      else if (j > 0 && /^\p{Lu}/u.test(w) && w.length >= 5 && !GENERIC.has(n) && n !== tn) sc = 10 + w.length + (freq[n.slice(0, 6)] || 1) * 6;
+      if (sc > score) { score = sc; best = j; }
+    });
+    return best >= 0 ? { j: best, word: wordCore(toks[best]), toks } : null;
+  };
+  for (const s of sents.slice(cards.length ? 1 : 0)) {
+    if (cards.length >= 12) break;
+    const cz = pick(s);
+    if (!cz || cards.filter(c => normT(c[1]).slice(0, 6) === normT(cz.word).slice(0, 6)).length >= 2) continue; // gleiche Antwort höchstens 2×
+    const front = cz.toks.map((t, x) => x === cz.j ? t.replace(cz.word, '_____') : t).join(' ');
+    if (!cards.some(c => c[0] === front)) cards.push([front, cz.word]);
+  }
+  return cards;
+}
+const WIKI_HINT = { bio: 'Biologie', geschichte: 'Geschichte', mathe: 'Mathematik', physik: 'Physik', chemie: 'Chemie', geo: 'Geographie', franz: 'Französisch', latein: 'Latein' };
+async function fillAutoTopic(deckId, name) {
+  const d = deckById(deckId);
+  if (!d) return 0;
+  try {
+    const intro = await wikiIntro(name, WIKI_HINT[d.subject] || SUBJECTS[d.subject]?.name);
+    if (!intro) return 0;
+    const have = new Set(cardsOfDeck(deckId).map(c => c.front));
+    let n = 0;
+    for (const [f, b] of wikiCards(intro)) if (!have.has(f)) { data.cards.push(newCard(deckId, f, b, uid())); n++; }
+    d.source = intro.url; d.sourceTitle = intro.title; d.upd = Date.now();
+    save();
+    return n;
+  } catch { return 0; }
+}
+
 function renderExamForm(id) {
   const existing = id ? examById(id) : null;
   if (id && !existing) return go('#/plan');
@@ -1136,6 +1256,8 @@ function renderExamForm(id) {
     : { subject: 'mathe', type: 'sa', date: addDays(todayStr(), 14), deckIds: [], topics: [], weekend: true, note: '' };
   setHeader(existing ? 'Schularbeit bearbeiten' : 'Schularbeit eintragen', '#/plan');
   setFocus(true);
+  // Ausgewählte Themen: d:<Stapel>, lp:<Lehrplan-Stapel>, t:<Mathe-Thema>, n:<neues Thema>
+  let sel = new Set([...e.deckIds.map(x => 'd:' + x), ...e.topics.map(x => 't:' + x)]);
   const draw = () => {
     const s = SUBJECTS[e.subject];
     document.documentElement.style.setProperty('--accent', s.color);
@@ -1150,13 +1272,14 @@ function renderExamForm(id) {
         <div class="field" style="margin:0"><label>Notiz (optional)</label><input class="input" name="note" value="${esc(e.note)}" placeholder="z. B. Lektion 4–6, Buch S. 40–58" maxlength="80"></div>
       </div>
       <h3 class="section-title">Welche Themen kommen?</h3>
-      ${decks.length ? `<div class="list">${decks.map(d => `<label class="li check"><span>${esc(d.name)} <span class="muted small">· ${plural(cardsOfDeck(d.id).length, 'Karte', 'Karten')}</span></span>
-        <input type="checkbox" name="deck" value="${d.id}" ${e.deckIds.includes(d.id) ? 'checked' : ''}></label>`).join('')}</div>`
-        : `<div class="card muted small">In ${s.name} gibt es noch keine Stapel.</div>`}
-      <p class="muted small">Neues Kapitel? <a href="#/fach/${e.subject}" style="color:var(--accent)">Lege dafür zuerst einen Stapel an</a> – z. B. per Foto aus dem Buch. Neue Karten in gewählten Stapeln kommen automatisch in den Plan.</p>
-      ${e.subject === 'mathe' ? `<h3 class="section-title">Mathe-Übungen</h3><div class="list">${TOPICS.map(t => `<label class="li check"><span>${t.icon} ${t.name}</span>
-        <input type="checkbox" name="topic" value="${t.id}" ${e.topics.includes(t.id) ? 'checked' : ''}></label>`).join('')}</div>
-        <p class="muted small">Jedes Thema kommt zweimal dran: einmal zum Üben, einmal zum Wiederholen.</p>` : ''}
+      <div class="card tpick">
+        <div class="row" style="gap:8px"><input class="input" id="tq" placeholder="Thema eintippen, z. B. ${e.subject === 'mathe' ? 'Gleichungen, Sinus' : s.foreign ? 'Passé composé, Lektion 5' : 'Zelle, Mitose, Römer'}" autocomplete="off" enterkeyhint="done">
+          <button type="button" class="btn primary" id="tqAdd" style="flex:none">＋</button></div>
+        <div id="tqSug"></div>
+        <div id="tqSel" class="tsel"></div>
+        <p class="muted small" style="margin:8px 0 0">Mehrere Themen mit Komma trennen. Steht ein Thema nicht im Lehrplan, legt die Lernbox automatisch Lernkarten dazu an – aus passenden Lehrplan-Karten und Wikipedia.</p>
+      </div>
+      <details class="tall" ${sel.size ? '' : 'open'}><summary>📚 Alle Themen in ${esc(s.name)} zum Antippen</summary><div id="tqAll" class="tchips"></div></details>
       <div class="list" style="margin-top:14px"><label class="li check"><span>Auch am Wochenende lernen</span><input type="checkbox" name="weekend" ${e.weekend !== false ? 'checked' : ''}></label></div>
       <div id="efPreview"></div>
       <div class="sticky-save"><button class="btn primary">${existing ? 'Speichern' : 'Lernplan erstellen'}</button></div>
@@ -1164,31 +1287,97 @@ function renderExamForm(id) {
     const f = $('#ef');
     const read = () => {
       e.type = f.type.value; e.date = f.date.value; e.note = f.note.value.trim(); e.weekend = f.weekend.checked;
-      e.deckIds = [...f.querySelectorAll('input[name=deck]:checked')].map(i => i.value);
-      e.topics = [...f.querySelectorAll('input[name=topic]:checked')].map(i => i.value);
+      e.deckIds = [...sel].filter(k => k.startsWith('d:')).map(k => k.slice(2));
+      e.topics = [...sel].filter(k => k.startsWith('t:')).map(k => k.slice(2));
     };
     const preview = () => {
       read();
       const box = $('#efPreview');
       if (!e.date || e.date <= todayStr()) { box.innerHTML = '<div class="feedback bad">Das Datum muss in der Zukunft liegen.</div>'; return; }
-      if (!e.deckIds.length && !e.topics.length) { box.innerHTML = ''; return; }
+      const extra = [...sel].filter(k => k.startsWith('lp:') || k.startsWith('n:'));
+      if (!e.deckIds.length && !e.topics.length && !extra.length) { box.innerHTML = ''; return; }
+      if (!e.deckIds.length && !e.topics.length) { box.innerHTML = `<div class="feedback neutral">${plural(extra.length, 'Thema wird', 'Themen werden')} beim Speichern angelegt – dann siehst du den Plan.</div>`; return; }
       const p = computePlan({ ...e, id: 'vorschau', createdDay: existing?.createdDay || todayStr() });
       box.innerHTML = `<div class="feedback ${p.load === 'knapp' ? 'bad' : 'ok'}" style="font-weight:500">
         ${plural(p.days.length, 'Lerntag', 'Lerntage')} · ${plural(p.cards.length, 'Karte', 'Karten')}${e.topics.length ? ` · ${plural(e.topics.length, 'Mathe-Thema', 'Mathe-Themen')}` : ''}<br>
         ${p.unseen ? `Ca. <b>${p.newQuota} neue Karten pro Tag</b>${p.load === 'knapp' ? ' – das wird knapp! Früher anfangen oder Themen kürzen.' : p.load === 'viel' ? ' – machbar, wenn du dranbleibst.' : ' – gut machbar.'}` : 'Alle Karten schon einmal gelernt – es wird nur wiederholt.'}
         ${p.days.length >= 3 ? '<br>Am Tag davor: 🎯 Generalprobe.' : ''}</div>`;
     };
-    f.subject.addEventListener('change', () => { read(); e.subject = f.subject.value; e.deckIds = []; e.topics = []; draw(); });
-    f.addEventListener('change', e2 => { if (e2.target.name !== 'subject') preview(); });
-    preview();
+    f.subject.addEventListener('change', () => { read(); e.subject = f.subject.value; e.deckIds = []; e.topics = []; sel = new Set(); draw(); });
+    f.addEventListener('change', e2 => { if (e2.target.name !== 'subject' && e2.target.id !== 'tq') preview(); });
+    // ---- Themen-Auswahl ----
+    const cat = () => topicCatalog(e.subject);
+    const labelOf = k => k.startsWith('n:') ? { icon: '✨', label: k.slice(2), sub: 'neu – wird automatisch angelegt' } : cat().find(i => i.key === k) || { icon: '•', label: k, sub: '' };
+    const drawSel = () => {
+      $('#tqSel').innerHTML = [...sel].map(k => { const it = labelOf(k); return `<button type="button" class="tchip on" data-pick="${esc(k)}">${it.icon} ${esc(it.label)} <span class="x">✕</span></button>`; }).join('');
+      $('#tqAll').innerHTML = cat().map(it => `<button type="button" class="tchip ${sel.has(it.key) ? 'on' : ''}" data-pick="${esc(it.key)}">${it.icon} ${esc(it.label)}<small>${esc(it.sub)}</small></button>`).join('');
+      preview();
+    };
+    const drawSug = () => {
+      const q = $('#tq').value.split(/[,;\n]/).pop().trim(), res = topicSearch(e.subject, q);
+      $('#tqSug').innerHTML = q.length < 2 ? '' : `<div class="tsug">${res.map(it => `<button type="button" data-pick="${esc(it.key)}" data-from="sug" class="${sel.has(it.key) ? 'on' : ''}"><span>${it.icon}</span><span><b>${esc(it.label)}</b><small>${it.hit ? `enthält „${esc(it.hit.slice(0, 50))}“` : esc(it.sub)}</small></span></button>`).join('')}
+        <button type="button" data-new="${esc(q)}"><span>✨</span><span><b>„${esc(q)}“ als neues Thema</b><small>Karten werden automatisch angelegt</small></span></button></div>`;
+    };
+    const addTyped = () => {
+      const parts = $('#tq').value.split(/[,;\n]+/).map(x => x.trim()).filter(x => x.length >= 2);
+      if (!parts.length) return;
+      const msg = [];
+      for (const part of parts) {
+        const best = topicSearch(e.subject, part)[0];
+        if (best && best.score >= 60) { sel.add(best.key); msg.push(`${best.icon} ${best.label}`); }
+        else { sel.add('n:' + part.slice(0, 60)); msg.push(`✨ ${part} (neu)`); }
+      }
+      $('#tq').value = ''; $('#tqSug').innerHTML = ''; drawSel();
+      toast(msg.join(' · '), 3000);
+    };
+    $('#tq').addEventListener('input', drawSug);
+    $('#tq').addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); addTyped(); } });
+    $('#tqAdd').addEventListener('click', addTyped);
+    f.addEventListener('click', ev => {
+      const b = ev.target.closest('[data-pick],[data-new]');
+      if (!b) return;
+      ev.preventDefault();
+      if (b.dataset.new) sel.add('n:' + b.dataset.new.slice(0, 60));
+      else if (sel.has(b.dataset.pick) && !b.dataset.from) sel.delete(b.dataset.pick);
+      else sel.add(b.dataset.pick);
+      if (b.closest('#tqSug')) { const v = $('#tq').value.split(/[,;]/); v.pop(); $('#tq').value = v.length ? v.join(',') + ', ' : ''; $('#tqSug').innerHTML = ''; }
+      drawSel();
+    });
+    drawSel();
     f.addEventListener('submit', ev => {
       ev.preventDefault(); read();
       if (!e.date || e.date <= todayStr()) return toast('Bitte ein Datum in der Zukunft wählen.');
-      if (!e.deckIds.length && !e.topics.length) return toast('Wähle mindestens ein Thema aus.');
+      if ($('#tq').value.trim()) { addTyped(); read(); }
+      if (!sel.size) return toast('Wähle mindestens ein Thema aus.');
+      // Lehrplan-Stapel laden und neue Themen anlegen
+      const fresh = [];
+      for (const k of [...sel]) {
+        if (k.startsWith('lp:')) {
+          const def = (LP[e.subject]?.decks || []).find(x => x.key === k.slice(3));
+          if (def) addLehrplanDeck(e.subject, def);
+          const d = data.decks.find(x => x.lp === k.slice(3));
+          if (d) e.deckIds.push(d.id);
+        } else if (k.startsWith('n:')) {
+          const r = createAutoTopic(e.subject, k.slice(2));
+          e.deckIds.push(r.deck.id); fresh.push(r);
+        }
+      }
+      e.deckIds = [...new Set(e.deckIds)];
       if (existing) Object.assign(existing, e, { upd: Date.now() });
       else data.exams.push({ ...e, id: uid(), created: Date.now(), createdDay: todayStr() });
       for (const c of data.cards) if (e.deckIds.includes(c.deckId)) capDueForExams(c);
       save(); toast(existing ? 'Gespeichert' : '📅 Lernplan erstellt'); go('#/plan');
+      // Neue Themen im Hintergrund mit Wikipedia-Karten füllen
+      for (const r of fresh) {
+        if (!r.wiki) { toast(`✨ „${r.deck.name}“ angelegt${r.copied ? ` mit ${plural(r.copied, 'Karte', 'Karten')}` : ''} – ergänze die Vokabeln am besten per Foto.`, 5000); continue; }
+        fillAutoTopic(r.deck.id, r.deck.name).then(n => {
+          for (const c of cardsOfDeck(r.deck.id)) capDueForExams(c);
+          save();
+          const total = r.copied + n;
+          toast(total ? `✨ „${r.deck.name}“: ${plural(total, 'Lernkarte', 'Lernkarten')} automatisch angelegt` : `„${r.deck.name}“ angelegt – dazu wurde nichts gefunden. Füge Karten selbst hinzu (z. B. per Foto).`, 5000);
+          if (location.hash.startsWith('#/plan') && !location.hash.includes('/neu') && !location.hash.includes('/bearbeiten')) renderPlan();
+        });
+      }
     });
   };
   draw();
