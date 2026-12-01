@@ -3743,7 +3743,14 @@ A.installHelp = () => modal(`<h2>📲 Als App installieren</h2>
 A.resetAll = () => {
   if (!confirm('Wirklich ALLE Karten, Stapel und Erfolge löschen? Das kann man nicht rückgängig machen.')) return;
   if (!confirm('Ganz sicher? Mach vorher am besten eine Sicherung.')) return;
-  resetAll(); refreshSubjects(); toast('Alle Daten gelöscht'); go('#/');
+  // Stundenplan, Fächerauswahl und eigene Fächer bleiben erhalten
+  const keep = { tt: data.timetable || { days: TT_5C }, subjects: data.settings.subjects, custom: data.customSubjects };
+  resetAll();
+  data.timetable = { days: keep.tt.days, upd: Date.now() };
+  if (keep.subjects) data.settings.subjects = keep.subjects;
+  if (keep.custom?.length) data.customSubjects = keep.custom;
+  data.settings.ttPreset5c = 1;
+  save(); refreshSubjects(); toast('Alle Daten gelöscht – Stundenplan und Fächer bleiben'); go('#/');
 };
 
 /* ---------- Tastatur (iPad mit Tastatur, PC) ---------- */
