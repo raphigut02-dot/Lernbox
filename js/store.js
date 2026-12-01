@@ -145,7 +145,8 @@ export function recordAnswer(ok, subject, kind = 'card', { helped = false, topic
   st.xp += xp;
   st.totalAnswers++;
   if (ok) { st.totalCorrect++; if (kind === 'math') st.mathCorrect++; }
-  st.days[t] = (st.days[t] || 0) + 1;
+  // Tagesziel: nur richtige Antworten zählen
+  if (ok) st.days[t] = (st.days[t] || 0) + 1;
   // Verlauf pro Tag und Fach: Antworten (a), richtig (c), Lernzeit in Sekunden (t)
   // Lernzeit = Abstand zur letzten Antwort, höchstens 90 s (längere Pausen zählen nicht)
   const now = Date.now(), secs = Math.round(lastAnswerAt ? Math.min(90, Math.max(2, (now - lastAnswerAt) / 1000)) : 20);

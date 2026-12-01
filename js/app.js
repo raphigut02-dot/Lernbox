@@ -245,12 +245,12 @@ function renderHome() {
     <section class="hero">
       <div class="hero-text">
         <p class="hello">${greeting()}${name ? ', ' + esc(name) : ''}!</p>
-        <h2>${t >= goal ? 'Tagesziel geschafft 🎉' : t === 0 ? 'Bereit für heute?' : `Noch ${goal - t} bis zum Tagesziel`}</h2>
+        <h2>${t >= goal ? 'Tagesziel geschafft 🎉' : t === 0 ? 'Bereit für heute?' : `Noch ${goal - t} richtige bis zum Tagesziel`}</h2>
         <div class="chips"><span class="chip">🔥 ${plural(streak, 'Tag', 'Tage')}</span><span class="chip">⭐ Level ${lv.level}</span><span class="chip">${totalXP()} XP</span>${freezesLeft() ? `<span class="chip">❄️ ${freezesLeft()}</span>` : ''}<a class="chip chip-link" href="#/fokus">🍅 ${focusActive() ? 'läuft' : 'Fokus'}</a></div>
       </div>
       <div class="ring" style="--p:${Math.min(1, t / goal)}"><span>${t}/${goal}</span></div>
     </section>
-    ${data.goalWhy?.date === todayStr() ? `<p class="goal-why">🎯 Tagesziel heute: <b>${goal} Antworten</b> – wegen: ${esc(data.goalWhy.text)}</p>` : ''}
+    ${data.goalWhy?.date === todayStr() ? `<p class="goal-why">🎯 Tagesziel heute: <b>${goal} richtige Antworten</b> – wegen: ${esc(data.goalWhy.text)}</p>` : ''}
     ${data.decks.length ? homePlanHTML() : ''}
     ${adventHomeHTML()}
     ${nudgeHTML()}
@@ -2575,10 +2575,10 @@ function recordsHTML() {
   const diff = prev ? Math.round((cur - prev) / prev * 100) : null;
   return `<h3 class="section-title">🏆 Deine Rekorde</h3><div class="card">
     ${medal ? '<div class="medal">🥇 <b>Neuer Wochenrekord!</b> So viel hast du noch in keiner Woche gelernt.</div>' : ''}
-    <div class="weeks">${weeks.map((k, i) => `<div class="wk ${i === 7 ? 'cur' : ''}" data-tip="${esc(`Woche ab ${fmtDay(k)}: ${vals[i]} Antworten`)}"><b>${vals[i] || ''}</b><i style="height:${Math.max(3, vals[i] / max * 70)}px"></i><span>${i === 7 ? 'jetzt' : new Date(k + 'T12:00').getDate() + '.' + (new Date(k + 'T12:00').getMonth() + 1) + '.'}</span></div>`).join('')}</div>
+    <div class="weeks">${weeks.map((k, i) => `<div class="wk ${i === 7 ? 'cur' : ''}" data-tip="${esc(`Woche ab ${fmtDay(k)}: ${vals[i]} richtige Antworten`)}"><b>${vals[i] || ''}</b><i style="height:${Math.max(3, vals[i] / max * 70)}px"></i><span>${i === 7 ? 'jetzt' : new Date(k + 'T12:00').getDate() + '.' + (new Date(k + 'T12:00').getMonth() + 1) + '.'}</span></div>`).join('')}</div>
     <div class="list" style="box-shadow:none;margin-top:10px">
       <div><span>Diese Woche vs. letzte Woche</span><b>${diff === null ? '–' : (diff >= 0 ? '▲ ' : '▼ ') + Math.abs(diff) + ' %'}</b></div>
-      <div><span>Beste Woche</span><b>${Math.max(bestOld, cur)} Antworten</b></div>
+      <div><span>Beste Woche</span><b>${Math.max(bestOld, cur)} richtige</b></div>
       <div><span>Bester Tag</span><b>${bestDay ? `${bestDay[1]} (${fmtDay(bestDay[0])})` : '–'}</b></div>
       <div><span>Längster Streak</span><b>🔥 ${data.stats.bestStreak} Tage</b></div>
       <div><span>Fokusrunden gesamt</span><b>🍅 ${(data.focusLog || []).length}</b></div></div></div>`;
@@ -2620,7 +2620,7 @@ function nudgeHTML() {
   const t = todayStr(), h = new Date().getHours(), n = data.stats.days[t] || 0, goal = goalToday();
   const ex = upcomingExams().find(e => { const d = computePlan(e).daysLeft; return d > 0 && d <= 2; });
   if (ex) { const p = computePlan(ex); return nudge('📝', `${examTitle(ex)} ist ${countdown(p.daysLeft)}!`, p.isEve ? 'Heute ist Generalprobe – du schaffst das!' : 'Heute nochmal konzentriert lernen.', '#/plan'); }
-  if (h >= 18 && n < goal && currentStreak() > 0) return nudge('🔥', `Dein Streak von ${plural(currentStreak(), 'Tag', 'Tagen')} wartet!`, `Noch ${goal - n} Antworten bis zum Tagesziel.`, '#/lernen/alle');
+  if (h >= 18 && n < goal && currentStreak() > 0) return nudge('🔥', `Dein Streak von ${plural(currentStreak(), 'Tag', 'Tagen')} wartet!`, `Noch ${goal - n} richtige Antworten bis zum Tagesziel.`, '#/lernen/alle');
   if (data.timetable) {
     const nx = nextSchoolDay(), k = nx.subjects.find(s => cardsOfSubject(s).some(isReview));
     if (k && nx.date === addDays(t, 1)) return nudge(SUBJECTS[k].icon, `Morgen ist ${SUBJECTS[k].name} – 10 Minuten reichen!`, `${plural(cardsOfSubject(k).filter(isReview).length, 'Karte wartet', 'Karten warten')} auf dich.`, `#/lernen/fach:${k}`);
@@ -2665,13 +2665,13 @@ function buildReminders() {
   // Tägliche Lern-Erinnerung (heute nur, wenn das Ziel noch fehlt)
   const advTitle = day => { const x = new Date(day + 'T12:00'); return x.getMonth() === 11 && x.getDate() <= 24 ? `🎄 Türchen ${x.getDate()} wartet!` : '📚 Zeit für die Lernbox!'; };
   if (pr.learn !== false) {
-    if (n < goal) add(t, pr.time, advTitle(t), `Heute noch ${goal - n} Antworten bis zum Tagesziel.${p ? ` ${petName} wartet schon.` : ''}`, '#/');
+    if (n < goal) add(t, pr.time, advTitle(t), `Heute noch ${goal - n} richtige Antworten bis zum Tagesziel.${p ? ` ${petName} wartet schon.` : ''}`, '#/');
     for (let i = 1; i <= 3; i++) add(addDays(t, i), pr.time, advTitle(addDays(t, i)), i === 1 ? 'Ein paar Minuten reichen – dein Tagesziel wartet.' : `${petName} vermisst dich schon 🥺`, '#/');
   }
   // Rückblick nach der Schularbeit (Wiederholung der Fehler-Themen)
   if (pr.exams) for (const r of data.examReviews || []) if (r.weak?.length) for (const d of reviewDates(r)) if (d >= t && d <= addDays(t, 3) && !reviewDayDone(r, d)) { const e = examById(r.examId); add(d, '16:30', '🔁 Rückblick-Training', `Heute die Fehler-Themen ${e ? 'aus ' + examTitle(e) : ''} wiederholen – so bleibt es hängen.`, `#/rueckblick/${r.examId}`); }
   // Streak in Gefahr (abends, nur wenn heute noch nicht geschafft)
-  if (pr.streak && streak > 0 && n < goal) add(t, '19:00', `🔥 Dein ${streak}-Tage-Streak!`, `Noch ${goal - n} Antworten – dann ist er gerettet.`, '#/lernen/alle');
+  if (pr.streak && streak > 0 && n < goal) add(t, '19:00', `🔥 Dein ${streak}-Tage-Streak!`, `Noch ${goal - n} richtige Antworten – dann ist er gerettet.`, '#/lernen/alle');
   // Schularbeiten
   if (pr.exams) for (const e of upcomingExams()) {
     const pl = computePlan(e);
@@ -3723,7 +3723,7 @@ function renderSettings() {
   view.innerHTML = `
     <h3 class="section-title" style="margin-top:8px">Profil</h3>
     <div class="card"><div class="field"><label>Dein Name</label><input class="input" id="setName" value="${esc(s.name)}" placeholder="Wie soll die App dich nennen?" maxlength="30"></div>
-      <p class="muted small" style="margin:0">🎯 Das Tagesziel legt die App jeden Morgen automatisch fest – je nachdem, wie viel gerade ansteht (fällige Wiederholungen, Lernplan, nahe Schularbeiten). Heute: <b>${goalToday()} Antworten</b>.</p></div>
+      <p class="muted small" style="margin:0">🎯 Das Tagesziel legt die App jeden Morgen automatisch fest – je nachdem, wie viel gerade ansteht (fällige Wiederholungen, Lernplan, nahe Schularbeiten). Heute: <b>${goalToday()} richtige Antworten</b> – falsche Antworten zählen nicht.</p></div>
     <h3 class="section-title">Sicherung</h3>
     <p class="muted small" style="margin-top:0">Alle Karten sind nur auf diesem Gerät gespeichert. Mach ab und zu eine Sicherung – damit kannst du sie auch auf ein anderes Gerät übertragen.${s.lastBackup ? ` Letzte Sicherung: ${new Date(s.lastBackup + 'T12:00').toLocaleDateString('de-AT')}.` : ''}</p>
     <div class="list">
@@ -3816,6 +3816,13 @@ if (!data.settings.ttPreset5c) {
   data.settings.subjects = keys.filter(k => SUBJECTS[k]);
   data.timetable = { days: TT_5C, upd: Date.now() };
   data.settings.ttPreset5c = 1;
+  save();
+}
+// Ab v24 zählen fürs Tagesziel nur richtige Antworten – den heutigen Stand einmalig anpassen
+if (!data.settings.goalCorrectOnly) {
+  const t = todayStr(), h = data.history?.[t];
+  if (h && typeof h.c === 'number' && (data.stats.days[t] || 0) > h.c) data.stats.days[t] = h.c;
+  data.settings.goalCorrectOnly = 1;
   save();
 }
 
