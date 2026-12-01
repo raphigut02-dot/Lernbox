@@ -27,6 +27,10 @@ function defaults() {
     journal: [],
     freezeUsed: [],
     eveningDone: {},
+    advent: [],
+    games: [],
+    examReviews: [],
+    labelBest: {},
     cards: [],
     stats: {
       xp: 0, streak: 0, bestStreak: 0, lastGoalDay: null, days: {}, subjects: {},
@@ -39,12 +43,12 @@ function defaults() {
 
 function merge(base, loaded) {
   const out = { ...base, ...loaded };
-  for (const k of ['stats', 'settings', 'badges', 'mathLog', 'planDone', 'mathStats', 'deleted', 'history', 'challengesDone', 'goals', 'eveningDone']) out[k] = { ...base[k], ...(loaded[k] || {}) };
+  for (const k of ['stats', 'settings', 'badges', 'mathLog', 'planDone', 'mathStats', 'deleted', 'history', 'challengesDone', 'goals', 'eveningDone', 'labelBest']) out[k] = { ...base[k], ...(loaded[k] || {}) };
   out.decks = Array.isArray(loaded.decks) ? loaded.decks : [];
   out.cards = Array.isArray(loaded.cards) ? loaded.cards : [];
   out.exams = Array.isArray(loaded.exams) ? loaded.exams : [];
   out.customSubjects = Array.isArray(loaded.customSubjects) ? loaded.customSubjects : [];
-  for (const k of ['todos', 'grades', 'tests', 'customVerbs', 'petBuys', 'petFeeds', 'focusLog', 'chests', 'journal', 'freezeUsed']) out[k] = Array.isArray(loaded[k]) ? loaded[k] : [];
+  for (const k of ['todos', 'grades', 'tests', 'customVerbs', 'petBuys', 'petFeeds', 'focusLog', 'chests', 'journal', 'freezeUsed', 'advent', 'games', 'examReviews']) out[k] = Array.isArray(loaded[k]) ? loaded[k] : [];
   return out;
 }
 
@@ -96,7 +100,7 @@ export function currentStreak() {
 // Bonus-XP aus geschafften Wochen-Challenges (je 100 XP) – wird zu den Lern-XP addiert
 // Tagesziel eines Tages (wird automatisch festgelegt, siehe ensureTodayGoal in app.js)
 export const goalFor = d => data.goals?.[d] || data.settings.goal || 20;
-export const bonusXP = () => Object.values(data.challengesDone || {}).reduce((n, list) => n + list.length * 100, 0) + (data.chests || []).reduce((n, c) => n + (c.xp || 0), 0);
+export const bonusXP = () => Object.values(data.challengesDone || {}).reduce((n, list) => n + list.length * 100, 0) + (data.chests || []).reduce((n, c) => n + (c.xp || 0), 0) + (data.advent || []).reduce((n, a) => n + (a.xp || 0), 0);
 export const totalXP = () => (data.stats.xp || 0) + bonusXP();
 
 export const BADGES = [

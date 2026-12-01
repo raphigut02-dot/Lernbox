@@ -1,5 +1,7 @@
 import { totalXP, bonusXP, goalFor, freezesLeft, freezeAvailable } from './store.js';
 import { play } from './sound.js';
+import { ADVENT, ADVENT_ITEMS, ADVENT_BG, ADVENT_ORDER } from './advent.js';
+import { DIAGRAMS } from './beschriften.js';
 import { data, save, uid, todayStr, addDays, recordAnswer, levelInfo, BADGES, currentStreak, exportJSON, importJSON, resetAll, checkBadges } from './store.js';
 import { isDue, applyAnswer, newCard, MAX_BOX } from './srs.js';
 import { TOPICS, checkNumber } from './mathgen.js';
@@ -130,6 +132,7 @@ function handleEvents(ev) {
   if (ev.levelUp) sound('level');
   if (ev.levelUp) celebrate('⭐', `Level ${ev.levelUp}!`, 'Du wirst immer besser.');
   for (const b of ev.badges) celebrate(b.icon, `Abzeichen: ${b.name}`, b.desc);
+  if (ev.levelUp) checkPetEvolution();
   $('#streakPill').textContent = `🔥 ${currentStreak()}`;
   $('#streakPill').classList.toggle('off', !currentStreak());
 }
@@ -141,11 +144,12 @@ function route() {
   ensureTodayGoal();
   S?.pad?.destroy();
   S?.peer?.destroy();
+  S?.stop?.();
   if (S?.timer) clearInterval(S.timer);
   if (canSpeak()) speechSynthesis.cancel();
   S = null;
   setFocus(false);
-  const tab = !p0 ? 'start' : (p0 === 'fach' && p1 === 'mathe') || p0 === 'mathe' ? 'mathe' : ['aufgaben', 'noten', 'stundenplan', 'probe'].includes(p0) ? 'plan' : p0 === 'bericht' ? 'erfolge' : p0;
+  const tab = !p0 ? 'start' : (p0 === 'fach' && p1 === 'mathe') || p0 === 'mathe' || p0 === 'funktionen' ? 'mathe' : ['aufgaben', 'noten', 'stundenplan', 'probe', 'rueckblick'].includes(p0) ? 'plan' : p0 === 'bericht' ? 'erfolge' : p0;
   document.querySelectorAll('.tabbar a').forEach(a => a.classList.toggle('active', a.dataset.tab === tab));
   window.scrollTo(0, 0);
   switch (p0) {
@@ -172,6 +176,10 @@ function route() {
     case 'fokus': return renderFocus();
     case 'tagebuch': return renderJournal();
     case 'erinnerungen': return renderReminders();
+    case 'advent': return renderAdvent();
+    case 'beschriften': return p1 ? startLabel(p1) : renderLabelList();
+    case 'funktionen': return startFunc(p1 || 'entdecken');
+    case 'rueckblick': return renderReview(p1);
     case 'erfolge': return renderAchievements();
     case 'einstellungen': return renderSettings();
     default: return renderHome();
@@ -197,6 +205,7 @@ function greeting() {
 
 function renderHome() {
   checkChallengeRewards();
+  checkPetEvolution();
   syncReminders();
   setHeader('Lernbox');
   const t = data.stats.days[todayStr()] || 0, goal = goalToday();
@@ -222,7 +231,9 @@ function renderHome() {
     </section>
     ${data.goalWhy?.date === todayStr() ? `<p class="goal-why">🎯 Tagesziel heute: <b>${goal} Antworten</b> – wegen: ${esc(data.goalWhy.text)}</p>` : ''}
     ${data.decks.length ? homePlanHTML() : ''}
+    ${adventHomeHTML()}
     ${nudgeHTML()}
+    ${reviewHomeHTML()}
     ${chestHTML()}
     ${eveningHTML()}
     ${journalPromptHTML()}
@@ -298,7 +309,7 @@ function renderSubject(key) {
       <p class="muted small">Quelle: <a href="${LEHRPLAN_QUELLE}" target="_blank" rel="noopener">Lehrplan AHS im RIS</a></p>
       ${missing ? `<button class="btn primary small" data-act="lpPick" data-subject="${key}">Lehrplan-Stapel hinzufügen</button>` : ''}</details>` : ''}
     ${key === 'mathe' ? `<h3 class="section-title">Übungen zum Stoff der 5. Klasse</h3>
-      <div class="topic-grid">${TOPICS.filter(t => t.lp).map(topic).join('')}</div>
+      <div class="topic-grid">${TOPICS.filter(t => t.lp).map(topic).join('')}<a class="topic" href="#/funktionen"><span>📈</span>Funktionen zeichnen &amp; ablesen</a></div>
       <h3 class="section-title">Wiederholung Unterstufe</h3>
       <div class="topic-grid">${TOPICS.filter(t => !t.lp).map(topic).join('')}</div>
       <h3 class="section-title">Lernkarten (Formeln, Begriffe)</h3>` : ''}
@@ -1020,7 +1031,7 @@ function finishImport(n) {
 }
 
 /* ---------- Lernplan & Schularbeiten ---------- */
-const topicName = id => TOPICS.find(t => t.id === id)?.name.replace('­', '') || id;
+const topicName = id => (id === 'funktion' ? FUNC_TOPIC.name : TOPICS.find(t => t.id === id)?.name.replace('­', '')) || id;
 const examTitle = e => `${SUBJECTS[e.subject].name}-${EXAM_TYPES[e.type] || 'Schularbeit'}`;
 const countdown = n => n === 0 ? 'heute' : n === 1 ? 'morgen' : `in ${n} Tagen`;
 
@@ -1108,7 +1119,7 @@ function examCardHTML(e, p) {
 
 function pastHTML(past) {
   return `<details class="card" style="margin-top:18px" ${past.some(e => !data.grades.some(g => g.examId === e.id) && e.date >= addDays(todayStr(), -14)) ? 'open' : ''}><summary class="muted">Vergangene (${past.length}) – Note eintragen</summary>
-    <div class="list" style="margin-top:10px;box-shadow:none">${past.map(e => `<div><span>${SUBJECTS[e.subject].icon} ${esc(examTitle(e))} · ${fmtDay(e.date)}</span><span class="row" style="gap:6px">${data.grades.some(g => g.examId === e.id) ? '' : `<button class="btn small" data-act="gradeFromExam" data-id="${e.id}">🎓 Note</button>`}<button class="btn small danger" data-act="deleteExam" data-id="${e.id}">✕</button></span></div>`).join('')}</div></details>`;
+    <div class="list" style="margin-top:10px;box-shadow:none">${past.map(e => `<div><span>${SUBJECTS[e.subject].icon} ${esc(examTitle(e))} · ${fmtDay(e.date)}</span><span class="row" style="gap:6px"><a class="btn small" href="#/rueckblick/${e.id}">🔁 Rückblick</a>${data.grades.some(g => g.examId === e.id) ? '' : `<button class="btn small" data-act="gradeFromExam" data-id="${e.id}">🎓 Note</button>`}<button class="btn small danger" data-act="deleteExam" data-id="${e.id}">✕</button></span></div>`).join('')}</div></details>`;
 }
 
 A.deleteExam = el => {
@@ -1369,7 +1380,7 @@ A.customSubject = () => {
 
 /* ---------- Erfolge ---------- */
 function mathStatsHTML() {
-  const rows = TOPICS.map(t => [t, data.mathStats[t.id]]).filter(([, m]) => m && (m.solo + m.help + m.wrong));
+  const rows = [...TOPICS, FUNC_TOPIC].map(t => [t, data.mathStats[t.id]]).filter(([, m]) => m && (m.solo + m.help + m.wrong));
   if (!rows.length) return '';
   const sum = rows.reduce((a, [, m]) => ({ solo: a.solo + m.solo, help: a.help + m.help, wrong: a.wrong + m.wrong }), { solo: 0, help: 0, wrong: 0 });
   const bar = m => { const n = m.solo + m.help + m.wrong; const w = x => (x / n * 100).toFixed(1) + '%';
@@ -1722,17 +1733,21 @@ function petMoodNow() {
   const t = todayStr(), joy = petJoy();
   const lastDay = Object.keys(data.stats.days).filter(d => data.stats.days[d] > 0 && d < t).sort().pop();
   if (joy >= 70) return ['🥰', 'überglücklich'];
+  const away = daysAway(), nToday = data.stats.days[t] || 0;
+  if (!nToday && away >= 4) return ['😭', `vermisst dich sehr – ${away} Tage ohne Lernen`];
+  if (!nToday && away >= 2) return ['😢', `ist traurig – ${away} Tage ohne Lernen`];
   if (joy >= 35 && !(data.stats.days[t] >= goalToday())) return ['😊', 'satt und zufrieden'];
   return petMood(data.stats.days[t] || 0, goalToday(), lastDay, t, addDays(t, -1));
 }
 const setPet = patch => { data.settings.pet = { species: 'drache', name: '', acc: '', bg: 'wiese', ...(data.settings.pet || {}), ...patch }; save(); };
-const PET_TABS = [['', '🏠 Übersicht'], ['fuettern', '🍎 Füttern'], ['shop', '🛍️ Shop'], ['aussehen', '🎨 Aussehen']];
+const PET_TABS = [['', '🏠 Übersicht'], ['fuettern', '🍎 Füttern'], ['spiel', '🎮 Spiel'], ['shop', '🛍️ Shop'], ['aussehen', '🎨 Aussehen']];
 
 function petScene(big = true) {
   const p = data.settings.pet || { species: 'drache', bg: 'wiese' };
   const lv = levelInfo(totalXP()).level, st = petState(lv, p.species);
-  const bg = BACKGROUNDS.find(b => b.id === (p.bg || 'wiese')) || BACKGROUNDS[0];
-  return `<div class="pet-scene" style="background:${bg.css}"><button class="pet-tap" data-act="petTap" aria-label="Streicheln"><span class="pet-emoji xl bounce">${st.emoji}${p.acc ? `<i class="acc">${p.acc}</i>` : ''}</span></button><div id="hearts"></div></div>`;
+  const bg = [...BACKGROUNDS, ...ADVENT_BG].find(b => b.id === (p.bg || 'wiese')) || BACKGROUNDS[0];
+  const sad = ['😢', '😭'].includes(petMoodNow()[0]);
+  return `<div class="pet-scene" style="background:${bg.css}"><button class="pet-tap" data-act="petTap" aria-label="Streicheln"><span class="pet-emoji xl ${sad ? 'sad' : 'bounce'}">${st.emoji}${p.acc ? `<i class="acc">${p.acc}</i>` : ''}</span></button><div id="hearts"></div></div>`;
 }
 function renderPet(tab = '') {
   setHeader('Haustier');
@@ -1746,6 +1761,8 @@ function renderPet(tab = '') {
   if (!tab) {
     const stages = SPECIES[p.species].stages;
     body = `<h3 class="section-title">Entwicklung</h3><div class="card evo">${stages.map(([l, e, n]) => `<div class="evo-step ${lvl.level >= l ? 'on' : ''}"><span>${lvl.level >= l ? e : '❔'}</span><small>${lvl.level >= l ? n : 'Level ' + l}</small></div>`).join('<i class="evo-arrow">→</i>')}</div>
+      ${st.nextLevel ? (() => { const from = 50 * lvl.level * (lvl.level - 1), to = 50 * st.nextLevel * (st.nextLevel - 1); return `<div class="joy"><span>Wachstum</span><div class="bar"><i style="width:${Math.round(Math.min(1, (totalXP() - from) / Math.max(1, to - from)) * 100)}%;background:#16a34a"></i></div><b>${st.nextName}</b></div>`; })() : ''}
+      <p class="small">📅 Ihr habt schon an <b>${plural(learnDays(), 'Tag', 'Tagen')}</b> zusammen gelernt.${daysAway() >= 2 && !(data.stats.days[todayStr()] > 0) ? ' Dein Haustier ist traurig, weil du ein paar Tage nicht da warst – lern etwas, dann freut es sich wieder!' : ''}</p>
       ${st.nextLevel ? `<p class="muted small">Nächste Stufe ab Level ${st.nextLevel} – noch ${Math.max(0, 50 * st.nextLevel * (st.nextLevel - 1) - totalXP())} XP. Lernen bringt XP!</p>` : '<p class="muted small">Höchste Stufe erreicht! 🌟</p>'}
       <h3 class="section-title">So verdienst du Lernmünzen 🪙</h3>
       <div class="list"><div><span>Jede richtige Antwort</span><b>+1</b></div><div><span>Tagesziel geschafft</span><b>+10</b></div><div><span>Wochen-Challenge geschafft</span><b>+20</b></div><div><span>Abzeichen bekommen</span><b>+30</b></div></div>
@@ -1753,6 +1770,8 @@ function renderPet(tab = '') {
   } else if (tab === 'fuettern') {
     body = `<h3 class="section-title">Füttern</h3><div class="shop-grid">${FOOD.map(f => `<button class="shop-item" data-act="petFeed" data-id="${f.id}" ${coins() < f.price ? 'disabled' : ''}><span class="big">${f.e}</span><b>${f.n}</b><small>+${f.joy} Freude</small><span class="price">🪙 ${f.price}</span></button>`).join('')}</div>
       <p class="muted small">Futter wirkt etwa 3 Tage lang. Zu wenig Münzen? Ein paar richtige Antworten und du hast wieder welche.</p>`;
+  } else if (tab === 'spiel') {
+    body = renderGame();
   } else if (tab === 'shop') {
     body = `<h3 class="section-title">Zubehör</h3><div class="shop-grid">${SHOP_ACC.map(a => owns(a.id) ? `<button class="shop-item owned" data-act="petWear" data-v="${a.e}"><span class="big">${a.e}</span><b>${a.n}</b><span class="price">${p.acc === a.e ? '✓ angezogen' : 'gekauft – anziehen'}</span></button>`
         : `<button class="shop-item" data-act="petBuy" data-id="${a.id}" ${coins() < a.price ? 'disabled' : ''}><span class="big">${a.e}</span><b>${a.n}</b><span class="price">🪙 ${a.price}</span></button>`).join('')}</div>
@@ -1760,7 +1779,7 @@ function renderPet(tab = '') {
       <div class="card freeze-card"><span class="big">❄️</span><div style="flex:1"><b>Streak-Schutz</b> · du hast ${freezesLeft()}/2
         <div class="muted small">Rettet deinen Streak, wenn du einen Tag auslässt – höchstens einmal pro Woche, wird automatisch eingesetzt.</div></div>
         <button class="btn small primary" data-act="buyFreeze" ${coins() < FREEZE_PRICE || freezesLeft() >= 2 ? 'disabled' : ''}>🪙 ${FREEZE_PRICE}</button></div>
-      <h3 class="section-title">Hintergründe</h3><div class="shop-grid">${BACKGROUNDS.map(b => (b.price === 0 || owns(b.id)) ? `<button class="shop-item owned" data-act="petBg" data-v="${b.id}"><span class="bg-prev" style="background:${b.css}"></span><b>${b.n}</b><span class="price">${(p.bg || 'wiese') === b.id ? '✓ aktiv' : 'verwenden'}</span></button>`
+      <h3 class="section-title">Hintergründe</h3><div class="shop-grid">${[...BACKGROUNDS, ...ADVENT_BG.filter(b => owns(b.id))].map(b => (b.price === 0 || owns(b.id)) ? `<button class="shop-item owned" data-act="petBg" data-v="${b.id}"><span class="bg-prev" style="background:${b.css}"></span><b>${b.n}</b><span class="price">${(p.bg || 'wiese') === b.id ? '✓ aktiv' : 'verwenden'}</span></button>`
         : `<button class="shop-item" data-act="petBuy" data-id="${b.id}" ${coins() < b.price ? 'disabled' : ''}><span class="bg-prev" style="background:${b.css}"></span><b>${b.n}</b><span class="price">🪙 ${b.price}</span></button>`).join('')}</div>`;
   } else {
     body = `<h3 class="section-title">Name</h3><input class="input" id="petName" value="${esc(p.name || '')}" placeholder="Gib deinem Haustier einen Namen" maxlength="20">
@@ -1768,7 +1787,7 @@ function renderPet(tab = '') {
       <h3 class="section-title">Zubehör tragen</h3><div class="pet-pick">
         <button class="btn ${!p.acc ? 'primary' : ''}" data-act="petWear" data-v="">ohne</button>
         ${ACCESSORIES.map(([l, e, n]) => lvl.level >= l ? `<button class="btn ${p.acc === e ? 'primary' : ''}" data-act="petWear" data-v="${e}">${e} ${n}</button>` : `<button class="btn" disabled>🔒 ${n} (Level ${l})</button>`).join('')}
-        ${[...SHOP_ACC, ...RARE].filter(a => owns(a.id)).map(a => `<button class="btn ${p.acc === a.e ? 'primary' : ''}" data-act="petWear" data-v="${a.e}">${a.e} ${a.n}</button>`).join('')}</div>
+        ${[...SHOP_ACC, ...RARE, ...ADVENT_ITEMS].filter(a => owns(a.id)).map(a => `<button class="btn ${p.acc === a.e ? 'primary' : ''}" data-act="petWear" data-v="${a.e}">${a.e} ${a.n}</button>`).join('')}</div>
       <p class="muted small">Weiteres Zubehör gibt es im Shop oder ab einem höheren Level.</p>`;
   }
   view.innerHTML = nav + head + body;
@@ -2018,6 +2037,7 @@ function subjectExtrasHTML(k) {
   if (cardsOfSubject(k).length || k === 'mathe') items.push(`<a class="action" href="#/probe/fach:${k}">📝 Probe-Schularbeit<small>mit Zeitlimit & Note</small></a>`);
   if (k === 'franz' || k === 'latein') items.push(`<a class="action" href="#/verben/${k}">🔤 Verben konjugieren<small>${k === 'franz' ? 'Présent, Passé composé …' : 'Präsens, Perfekt, Passiv …'}</small></a>`);
   if (k === 'geschichte') items.push(`<a class="action" href="#/zeitstrahl">⏳ Zeitstrahl-Spiel<small>Ereignisse ordnen</small></a>`);
+  if (DIAGRAMS.some(d => d.subject === k)) items.push(`<a class="action" href="#/beschriften">🖍️ Bilder beschriften<small>${DIAGRAMS.filter(d => d.subject === k).map(d => d.title.replace(/^(Die|Das|Der) /, '')).join(', ')}</small></a>`);
   if (cardsOfSubject(k).some(isErrorCard)) items.push(`<a class="action" href="#/lernen/fehler:${k}">🔁 Fehler üben<small>${plural(cardsOfSubject(k).filter(isErrorCard).length, 'Karte', 'Karten')}</small></a>`);
   return items.length ? `<h3 class="section-title">Mehr üben</h3><div class="actions-grid" style="margin-top:0">${items.join('')}</div>` : '';
 }
@@ -2120,6 +2140,8 @@ function ensureTodayGoal() {
     if (n) { plan += n; parts.push(`Lernplan ${examTitle(e)}`); }
     if (p.daysLeft > 0 && p.daysLeft <= 3) soon = soon || e;
   }
+  const rv = (data.examReviews || []).find(r => r.weak?.length && reviewDates(r).includes(t));
+  if (rv) { plan += 10; parts.push('Rückblick nach der Schularbeit'); }
   const recent = Array.from({ length: 14 }, (_, i) => data.stats.days[addDays(t, -i - 1)] || 0).filter(Boolean);
   const avg = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : 0;
   let goal = Math.min(due, 60) + plan;
@@ -2139,11 +2161,12 @@ function coinsEarned() {
   const challenges = Object.values(data.challengesDone || {}).reduce((n, l) => n + l.length, 0);
   const focusBonus = Object.values(data.history).reduce((n, h) => n + (h.fc || 0), 0) + (data.focusLog || []).length * 15;
   const chestCoins = (data.chests || []).reduce((n, c) => n + (c.coins || 0), 0);
-  return (data.stats.totalCorrect || 0) + goalDays * 10 + challenges * 20 + Object.keys(data.badges).length * 30 + focusBonus + chestCoins + (data.journal || []).length * 5;
+  const extra = [...(data.advent || []), ...(data.games || [])].reduce((n, x) => n + (x.coins || 0), 0);
+  return extra + (data.stats.totalCorrect || 0) + goalDays * 10 + challenges * 20 + Object.keys(data.badges).length * 30 + focusBonus + chestCoins + (data.journal || []).length * 5;
 }
 const coinsSpent = () => (data.petBuys || []).reduce((n, b) => n + b.price, 0) + (data.petFeeds || []).reduce((n, f) => n + f.price, 0);
 const coins = () => Math.max(0, coinsEarned() - coinsSpent());
-const owns = id => (data.petBuys || []).some(b => b.item === id) || (data.chests || []).some(c => c.item === id);
+const owns = id => (data.petBuys || []).some(b => b.item === id) || (data.chests || []).some(c => c.item === id) || (data.advent || []).some(a => a.item === id);
 function petJoy() {
   const now = Date.now(), t = todayStr();
   let j = (data.stats.days[t] || 0) >= goalToday() ? 30 : (data.stats.days[t] || 0) > 0 ? 15 : 0;
@@ -2336,7 +2359,7 @@ const nudge = (icon, title, text, href) => `<a class="nudge" href="${href}"><spa
 const PUSH_CFG = () => window.LERNBOX_PUSH || {};
 const pushState = () => { try { return JSON.parse(localStorage.getItem('lernbox-push')) || {}; } catch { return {}; } };
 const setPushState = s => localStorage.setItem('lernbox-push', JSON.stringify(s));
-const PUSH_DEFAULT = { time: '16:00', streak: true, exams: true, timetable: true, todos: true, quietFrom: '20:30', quietTo: '13:00' };
+const PUSH_DEFAULT = { learn: true, time: '16:00', streak: true, exams: true, timetable: true, todos: true, quietFrom: '20:30', quietTo: '13:00' };
 const pushPrefs = () => ({ ...PUSH_DEFAULT, ...(pushState().prefs || {}) });
 const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 const b64ToBytes = s => { const p = '='.repeat((4 - s.length % 4) % 4), b = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, c => c.charCodeAt(0)); };
@@ -2362,8 +2385,13 @@ function buildReminders() {
   const n = data.stats.days[t] || 0, goal = goalToday(), streak = currentStreak();
   const p = data.settings.pet, petName = p?.name || 'Dein Haustier';
   // Tägliche Lern-Erinnerung (heute nur, wenn das Ziel noch fehlt)
-  if (n < goal) add(t, pr.time, '📚 Zeit für die Lernbox!', `Heute noch ${goal - n} Antworten bis zum Tagesziel.${p ? ` ${petName} wartet schon.` : ''}`, '#/');
-  for (let i = 1; i <= 3; i++) add(addDays(t, i), pr.time, '📚 Zeit für die Lernbox!', i === 1 ? 'Ein paar Minuten reichen – dein Tagesziel wartet.' : `${petName} vermisst dich schon 🥺`, '#/');
+  const advTitle = day => { const x = new Date(day + 'T12:00'); return x.getMonth() === 11 && x.getDate() <= 24 ? `🎄 Türchen ${x.getDate()} wartet!` : '📚 Zeit für die Lernbox!'; };
+  if (pr.learn !== false) {
+    if (n < goal) add(t, pr.time, advTitle(t), `Heute noch ${goal - n} Antworten bis zum Tagesziel.${p ? ` ${petName} wartet schon.` : ''}`, '#/');
+    for (let i = 1; i <= 3; i++) add(addDays(t, i), pr.time, advTitle(addDays(t, i)), i === 1 ? 'Ein paar Minuten reichen – dein Tagesziel wartet.' : `${petName} vermisst dich schon 🥺`, '#/');
+  }
+  // Rückblick nach der Schularbeit (Wiederholung der Fehler-Themen)
+  if (pr.exams) for (const r of data.examReviews || []) if (r.weak?.length) for (const d of reviewDates(r)) if (d >= t && d <= addDays(t, 3) && !reviewDayDone(r, d)) { const e = examById(r.examId); add(d, '16:30', '🔁 Rückblick-Training', `Heute die Fehler-Themen ${e ? 'aus ' + examTitle(e) : ''} wiederholen – so bleibt es hängen.`, `#/rueckblick/${r.examId}`); }
   // Streak in Gefahr (abends, nur wenn heute noch nicht geschafft)
   if (pr.streak && streak > 0 && n < goal) add(t, '19:00', `🔥 Dein ${streak}-Tage-Streak!`, `Noch ${goal - n} Antworten – dann ist er gerettet.`, '#/lernen/alle');
   // Schularbeiten
@@ -2401,7 +2429,17 @@ function syncReminders(delay = 4000) {
   const st = pushState();
   if (!st.id || !PUSH_CFG().url || !navigator.onLine) return;
   clearTimeout(pushTimer);
-  pushTimer = setTimeout(() => pushApi('/plan', { id: st.id, token: st.token, reminders: buildReminders() }).catch(e => console.warn('Erinnerungen:', e.message)), delay);
+  pushTimer = setTimeout(() => {
+    const s0 = pushState(), body = { reminders: buildReminders() };
+    if (s0.reportTo) body.report = weeklyPushText(nextReportAt());
+    const sig = JSON.stringify(body);
+    if (sig === s0.lastSig && Date.now() - (s0.lastAt || 0) < 6 * 3600000) return; // nichts Neues → Dienst schonen
+    pushApi('/plan', { id: s0.id, token: s0.token, ...body }).then(r => {
+      const s = pushState(); s.lastSig = sig; s.lastAt = Date.now();
+      if (r.geteilt === false) delete s.reportTo;
+      setPushState(s);
+    }).catch(e => console.warn('Erinnerungen:', e.message));
+  }, delay);
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') syncReminders(0); });
 
@@ -2424,7 +2462,8 @@ function renderReminders() {
     ${st.id ? `<div class="stack" style="margin-top:12px"><button class="btn primary" data-act="pushTest">📨 Testnachricht schicken</button></div>` : ''}
     <h3 class="section-title">Einstellungen</h3>
     <div class="list">
-      <label class="li"><span>📚 Tägliche Lern-Erinnerung um</span><select class="input" style="width:auto" id="pTime">${times.map(x => `<option ${x === pr.time ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+      <label class="li check"><span>📚 Tägliche Lern-Erinnerung</span><input type="checkbox" data-p="learn" ${pr.learn !== false ? 'checked' : ''}></label>
+      <label class="li"><span>&nbsp;&nbsp;&nbsp;um</span><select class="input" style="width:auto" id="pTime">${times.map(x => `<option ${x === pr.time ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
       <label class="li check"><span>🔥 Streak in Gefahr (19:00)</span><input type="checkbox" data-p="streak" ${pr.streak ? 'checked' : ''}></label>
       <label class="li check"><span>📝 Schularbeiten & Generalprobe</span><input type="checkbox" data-p="exams" ${pr.exams ? 'checked' : ''}></label>
       <label class="li check"><span>🗓️ Stundenplan am Vorabend</span><input type="checkbox" data-p="timetable" ${pr.timetable ? 'checked' : ''}></label>
@@ -2432,8 +2471,9 @@ function renderReminders() {
       <label class="li"><span>🌙 Ruhe ab</span><select class="input" style="width:auto" id="pQuiet">${['19:30', '20:00', '20:30', '21:00', '21:30'].map(x => `<option ${x === pr.quietFrom ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
     </div>
     ${next.length ? `<h3 class="section-title">Als Nächstes geplant</h3><div class="list">${next.map(r => `<div><span><b>${esc(r.title)}</b><span class="muted small" style="display:block">${esc(r.body)}</span></span><span class="muted small" style="white-space:nowrap">${fmtDay(dateStrOf(r.at))} ${new Date(r.at).toTimeString().slice(0, 5)}</span></div>`).join('')}</div>` : ''}
+    ${reportBoxHTML()}
     ${st.id ? '<div class="footer-actions"><button class="btn small danger" data-act="pushOff">Erinnerungen ausschalten</button></div>' : ''}
-    <p class="muted small">Der Erinnerungsdienst (Cloudflare) bekommt nur die Texte und Uhrzeiten der Erinnerungen – keine Karten, Noten oder Namen.</p>`;
+    <p class="muted small">Der Erinnerungsdienst (Cloudflare) bekommt nur die Texte und Uhrzeiten der Erinnerungen (und, falls du ihn teilst, den kurzen Wochenbericht) – keine Karten, Noten oder Namen.</p>`;
   const savePrefs = patch => { const s = pushState(); s.prefs = { ...pushPrefs(), ...patch }; setPushState(s); syncReminders(500); };
   $('#pTime').addEventListener('change', e => { savePrefs({ time: e.target.value }); renderReminders(); });
   $('#pQuiet').addEventListener('change', e => { savePrefs({ quietFrom: e.target.value }); renderReminders(); });
@@ -2463,6 +2503,441 @@ A.pushOff = async () => {
   try { await pushApi('/unregister', { id: st.id, token: st.token }); } catch { /* egal */ }
   try { const reg = await navigator.serviceWorker.ready; const sub = await reg.pushManager.getSubscription(); await sub?.unsubscribe(); } catch { /* egal */ }
   setPushState({ prefs: st.prefs }); toast('Erinnerungen ausgeschaltet'); renderReminders();
+};
+
+/* ========== Adventskalender ========== */
+const goalDone = d => (data.stats.days[d] || 0) >= goalFor(d);
+function adventInfo() {
+  const now = new Date(), y = now.getFullYear(), m = now.getMonth() + 1, day = now.getDate(), t = todayStr();
+  if (m !== 12) return null;
+  const opened = (data.advent || []).filter(a => a.year === y);
+  const isOpen = d => opened.some(a => a.day === d);
+  const dateOf = d => `${y}-12-${String(d).padStart(2, '0')}`;
+  const catchUpToday = opened.some(a => a.date === t && a.catchUp);
+  const todayDoor = day <= 24 ? day : null;
+  const goalNow = goalDone(t);
+  const can = d => {
+    if (isOpen(d) || d > Math.min(day, 24)) return false;
+    if (d === todayDoor) return goalNow;
+    if (goalDone(dateOf(d))) return true; // Ziel damals geschafft, nur nicht geöffnet
+    return goalNow && (!todayDoor || isOpen(todayDoor)) && !catchUpToday; // nachholen: eines pro Tag
+  };
+  return { y, day, t, opened, isOpen, can, todayDoor, goalNow, catchUpToday, dateOf };
+}
+function adventHomeHTML() {
+  const a = adventInfo();
+  if (!a || (a.day > 24 && a.opened.length >= 24)) return '';
+  const ready = Array.from({ length: 24 }, (_, i) => i + 1).filter(a.can);
+  const text = a.todayDoor && !a.isOpen(a.todayDoor)
+    ? (a.goalNow ? `Türchen ${a.todayDoor} wartet – tippe zum Öffnen!` : `Schaff dein Tagesziel, dann geht Türchen ${a.todayDoor} auf.`)
+    : ready.length ? `Du kannst ein verpasstes Türchen nachholen 🎁` : `${a.opened.length}/24 Türchen offen – morgen geht das nächste auf.`;
+  return `<a class="advent-card ${ready.length ? 'ready' : ''}" href="#/advent"><span class="adv-ico ${ready.length ? 'shake' : ''}">🎄</span><div><b>Adventskalender</b><div class="small">${text}</div></div><b class="go">→</b></a>`;
+}
+function renderAdvent() {
+  setHeader('Adventskalender', '#/');
+  const a = adventInfo();
+  if (!a) { view.innerHTML = `<div class="empty"><div class="big">🎄</div><p>Der Adventskalender ist vom 1. bis 31. Dezember da.</p></div>`; return; }
+  const doors = ADVENT_ORDER.map(d => {
+    const open = a.opened.find(o => o.day === d), can = a.can(d), future = d > a.day;
+    const r = ADVENT[d];
+    const inner = open ? `<span class="adv-gift">${advGiftIcon(r)}</span>` : `<span class="adv-num">${d}</span>${can ? '<span class="adv-key">✨</span>' : future ? '' : '<span class="adv-key">🔒</span>'}`;
+    return `<button class="door ${d === 24 ? 'big' : ''} ${open ? 'open' : can ? 'can' : future ? 'future' : 'missed'}" data-act="adventDoor" data-d="${d}">${inner}</button>`;
+  }).join('');
+  view.innerHTML = `<div class="advent-head"><b>🎄 ${a.opened.length}/24 Türchen geöffnet</b>
+      <p class="small" style="margin:4px 0 0">Jedes Türchen geht auf, wenn du an dem Tag dein Tagesziel schaffst. Ein verpasstes Türchen kannst du nachholen: eines pro Tag, an dem du dein Tagesziel schaffst.</p></div>
+    <div class="advent-grid">${doors}</div>
+    ${a.opened.length ? `<h3 class="section-title">Deine Schätze</h3><div class="list">${a.opened.slice().sort((x, y) => x.day - y.day).map(o => `<div><span><b>${o.day}.</b> ${esc(ADVENT[o.day].fact)}</span><span class="muted small" style="white-space:nowrap">${advGiftLabel(ADVENT[o.day])}</span></div>`).join('')}</div>` : ''}`;
+}
+const advItem = id => ADVENT_ITEMS.find(x => x.id === id);
+const advGiftIcon = r => r.bg ? '🌨️' : r.item ? advItem(r.item).e : r.xp && !r.coins ? '⭐' : '🪙';
+const advGiftLabel = r => [r.coins && `🪙 +${r.coins}`, r.xp && `⭐ +${r.xp} XP`, r.item && `${advItem(r.item).e} ${advItem(r.item).n}`, r.bg && '🌨️ Winter-Hintergrund'].filter(Boolean).join(' · ');
+A.adventDoor = el => {
+  const a = adventInfo(), d = +el.dataset.d, r = ADVENT[d];
+  if (!a) return;
+  const open = a.opened.find(o => o.day === d);
+  if (open) return modal(`<h2>Türchen ${d} ${advGiftIcon(r)}</h2><p>${esc(r.fact)}</p><p class="muted small">${advGiftLabel(r)}</p><div class="footer-actions"><button class="btn primary" data-close>Schön!</button></div>`);
+  if (!a.can(d)) {
+    const msg = d > a.day ? `Türchen ${d} geht erst am ${d}. Dezember auf – Geduld! 😉`
+      : d === a.todayDoor ? `Schaff zuerst dein Tagesziel (${data.stats.days[a.t] || 0}/${goalToday()}) – dann geht das Türchen auf.`
+      : !a.goalNow ? 'Verpasste Türchen kannst du nachholen, sobald du heute dein Tagesziel geschafft hast.'
+      : a.todayDoor && !a.isOpen(a.todayDoor) ? `Öffne zuerst das heutige Türchen ${a.todayDoor}.` : 'Heute hast du schon ein Türchen nachgeholt – morgen geht das nächste.';
+    return toast(msg, 3500);
+  }
+  const catchUp = d !== a.todayDoor && !goalDone(a.dateOf(d));
+  data.advent = data.advent || [];
+  data.advent.push({ id: `advent-${a.y}-${d}`, year: a.y, day: d, date: a.t, catchUp, coins: r.coins || 0, xp: r.xp || 0, item: r.item || r.bg || null, upd: Date.now() });
+  save(); sound('chest');
+  if (r.bg) setPet({ bg: r.bg });
+  celebrate(d === 24 ? '🎄' : advGiftIcon(r), `Türchen ${d}!`, `${advGiftLabel(r)}`);
+  renderAdvent();
+  setTimeout(() => modal(`<h2>Türchen ${d} ${advGiftIcon(r)}</h2><p>${esc(r.fact)}</p><p class="muted small">${advGiftLabel(r)}${r.item ? ' – im Haustier-Menü unter „Aussehen“ anziehen' : ''}</p><div class="footer-actions"><button class="btn primary" data-close>Schön!</button></div>`), 400);
+};
+
+/* ========== Haustier: Entwicklung, Stimmung, Mini-Spiel ========== */
+const learnDays = () => Object.values(data.stats.days).filter(n => n > 0).length;
+function daysAway() {
+  const t = todayStr(), last = Object.keys(data.stats.days).filter(d => data.stats.days[d] > 0 && d < t).sort().pop();
+  return last ? daysBetweenStr(last, t) : 0;
+}
+// Neue Entwicklungsstufe erreicht? → feiern (einmal pro Stufe)
+function checkPetEvolution() {
+  const p = data.settings.pet;
+  if (!p) return;
+  const st = petState(levelInfo(totalXP()).level, p.species);
+  if (p.stageSeen === undefined) { setPet({ stageSeen: st.stage }); return; }
+  if (p.stageSeen !== st.stage) {
+    const old = p.stageSeen;
+    setPet({ stageSeen: st.stage });
+    celebrate(st.emoji, `${p.name || 'Dein Haustier'} hat sich entwickelt!`, `${old} → ${st.stage}`);
+  }
+}
+
+const GAME_SECS = 40;
+const GOOD = [['🍎', 1], ['🍪', 1], ['🍓', 1], ['⭐', 3]], BAD = ['🌩️', '🪨'];
+const gameToday = () => (data.games || []).find(g => g.date === todayStr());
+function renderGame() {
+  const t = todayStr(), unlocked = goalDone(t), p = data.settings.pet || { species: 'drache' };
+  const st = petState(levelInfo(totalXP()).level, p.species), best = data.settings.gameBest || 0, g = gameToday();
+  if (!unlocked) {
+    return `<div class="card center" style="margin-top:12px"><div class="big">🔒</div><h3>Das Spiel ist noch gesperrt</h3><p class="muted">Schaff zuerst dein Tagesziel (${data.stats.days[t] || 0}/${goalToday()}) – dann darfst du mit ${esc(p.name || 'deinem Haustier')} spielen.</p><a class="btn primary" href="#/lernen/alle">Lernen →</a></div>`;
+  }
+  return `<div class="card" style="margin-top:12px"><h3 style="margin-top:0">🎮 Futter fangen</h3>
+    <p class="small" style="margin:0 0 8px">Bewege ${st.emoji} mit dem Finger nach links und rechts. Fang 🍎🍪🍓 (+1) und ⭐ (+3) – weich 🌩️ und 🪨 aus! Du hast 3 Leben und ${GAME_SECS} Sekunden.</p>
+    <p class="muted small" style="margin:0 0 12px">🏆 Rekord: ${best} · ${g ? `Heute schon bekommen: 🪙 ${g.coins} (Münzen gibt es einmal pro Tag)` : 'Die erste Runde heute bringt Münzen (bis zu 15).'}</p>
+    <button class="btn primary" style="width:100%" data-act="gameStart">▶ Spiel starten</button></div>`;
+}
+A.gameStart = () => {
+  if (!goalDone(todayStr())) return;
+  const p = data.settings.pet || { species: 'drache' }, st = petState(levelInfo(totalXP()).level, p.species);
+  setFocus(true);
+  view.innerHTML = `<div class="game-top"><span id="gScore">⭐ 0</span><span id="gLives">❤️❤️❤️</span><span id="gTime">⏱️ ${GAME_SECS}</span></div>
+    <div class="game" id="game"><div class="game-pet" id="gPet">${st.emoji}${p.acc ? `<i class="acc">${p.acc}</i>` : ''}</div></div>`;
+  const box = $('#game'), pet = $('#gPet');
+  const G = { x: 0.5, items: [], score: 0, lives: 3, start: performance.now(), last: performance.now(), spawn: 0, over: false };
+  const W = () => box.clientWidth, H = () => box.clientHeight;
+  const move = e => { const r = box.getBoundingClientRect(); G.x = Math.min(0.95, Math.max(0.05, (e.clientX - r.left) / r.width)); };
+  box.addEventListener('pointermove', move); box.addEventListener('pointerdown', move);
+  const key = e => { if (e.key === 'ArrowLeft') G.x = Math.max(0.05, G.x - 0.08); if (e.key === 'ArrowRight') G.x = Math.min(0.95, G.x + 0.08); };
+  document.addEventListener('keydown', key);
+  const end = () => {
+    if (G.over) return; G.over = true; cancelAnimationFrame(G.raf); document.removeEventListener('keydown', key);
+    setFocus(false);
+    const t = todayStr(), first = !gameToday(), c = first ? Math.min(15, Math.ceil(G.score / 3)) : 0;
+    const best = data.settings.gameBest || 0, rec = G.score > best;
+    if (rec) data.settings.gameBest = G.score;
+    if (first) { data.games = data.games || []; data.games.push({ id: 'game-' + t, date: t, score: G.score, coins: c, upd: Date.now() }); }
+    save(); sound(rec ? 'goal' : 'ok');
+    view.innerHTML = `<div class="end"><div class="big">${rec ? '🏆' : st.emoji}</div><h2>${G.score} Punkte${rec ? ' – neuer Rekord!' : ''}</h2>
+      <p>${c ? `Du bekommst 🪙 ${c} Münzen.` : 'Münzen gibt es nur für die erste Runde am Tag – aber üben macht trotzdem Spaß!'}</p>
+      <div class="stack" style="margin-top:22px"><button class="btn primary" data-act="gameStart">Nochmal spielen</button><a class="btn" href="#/haustier/spiel">Zurück</a></div></div>`;
+  };
+  const loop = now => {
+    if (G.over || !document.body.contains(box)) return;
+    const dt = Math.min(0.05, (now - G.last) / 1000), el = (now - G.start) / 1000; G.last = now;
+    const left = Math.max(0, GAME_SECS - el), speed = 0.28 + el / GAME_SECS * 0.35; // Bildschirmhöhen pro Sekunde
+    G.spawn -= dt;
+    if (G.spawn <= 0) {
+      G.spawn = Math.max(0.35, 0.8 - el / 80);
+      const bad = Math.random() < 0.22 + el / GAME_SECS * 0.15, [e, pts] = bad ? [BAD[Math.floor(Math.random() * BAD.length)], 0] : GOOD[Math.random() < 0.12 ? 3 : Math.floor(Math.random() * 3)];
+      const n = document.createElement('span'); n.className = 'game-item'; n.textContent = e; box.appendChild(n);
+      G.items.push({ x: 0.06 + Math.random() * 0.88, y: -0.05, bad, pts, n, v: speed * (0.85 + Math.random() * 0.3) });
+    }
+    pet.style.left = G.x * 100 + '%';
+    for (const it of G.items) {
+      it.y += it.v * dt;
+      it.n.style.transform = `translate(${it.x * W() - 18}px, ${it.y * H()}px)`;
+      if (!it.done && it.y > 0.8 && it.y < 0.95 && Math.abs(it.x - G.x) * W() < 42) {
+        it.done = true; it.n.remove();
+        if (it.bad) { G.lives--; sound('bad'); box.classList.add('hit'); setTimeout(() => box.classList.remove('hit'), 250); }
+        else { G.score += it.pts; sound('ok'); }
+      }
+      if (it.y > 1.05) { it.done = true; it.n.remove(); }
+    }
+    G.items = G.items.filter(i => !i.done);
+    $('#gScore').textContent = `⭐ ${G.score}`; $('#gLives').textContent = '❤️'.repeat(Math.max(0, G.lives)) || '💔'; $('#gTime').textContent = `⏱️ ${Math.ceil(left)}`;
+    if (G.lives <= 0 || left <= 0) return end();
+    G.raf = requestAnimationFrame(loop);
+  };
+  G.raf = requestAnimationFrame(loop);
+  S = { kind: 'game', stop: () => { G.over = true; cancelAnimationFrame(G.raf); document.removeEventListener('keydown', key); } };
+};
+
+/* ========== Bilder beschriften ========== */
+function renderLabelList() {
+  setHeader('Bilder beschriften', '#/');
+  const best = data.labelBest || {};
+  const group = k => DIAGRAMS.filter(d => d.subject === k).map(d => `<a class="topic" href="#/beschriften/${d.id}"><span>${d.icon}</span>${esc(d.title)}${best[d.id] !== undefined ? `<small class="muted" style="margin-left:auto">${best[d.id]}/${d.points.length}</small>` : ''}</a>`).join('');
+  view.innerHTML = `<p class="muted small">Ordne jedem Punkt im Bild den richtigen Begriff zu. Tippe zuerst auf einen Begriff, dann auf die Nummer.</p>
+    <h3 class="section-title">🧬 Biologie</h3><div class="topic-grid">${group('bio')}</div>
+    <h3 class="section-title">🏛️ Geschichte</h3><div class="topic-grid">${group('geschichte')}</div>`;
+}
+function startLabel(id) {
+  const d = DIAGRAMS.find(x => x.id === id);
+  if (!d) return go('#/beschriften');
+  setHeader(d.title, '#/beschriften', SUBJECTS[d.subject]?.color);
+  S = { kind: 'label', d, place: Array(d.points.length).fill(null), pool: shuffle(d.points.map((_, i) => i)), sel: null, checked: false };
+  renderLabel();
+}
+function renderLabel() {
+  const { d, place, pool, sel, checked, res } = S;
+  const marks = d.points.map((p, i) => {
+    const cls = checked ? (res[i] ? 'ok' : 'bad') : place[i] !== null ? 'set' : '';
+    return `<g class="mark ${cls}" data-act="labelSlot" data-i="${i}"><circle cx="${p.x}" cy="${p.y}" r="11"/><text x="${p.x}" y="${p.y + 4}" text-anchor="middle">${i + 1}</text></g>`;
+  }).join('');
+  const rows = d.points.map((p, i) => `<button class="label-row ${checked ? (res[i] ? 'ok' : 'bad') : ''} ${place[i] !== null ? 'set' : ''}" data-act="labelSlot" data-i="${i}">
+      <span class="ln">${i + 1}</span><span>${place[i] !== null ? esc(d.points[place[i]].a) : '<span class="muted">…</span>'}</span>${checked && !res[i] ? `<small>✓ ${esc(p.a)}</small>` : ''}</button>`).join('');
+  view.innerHTML = `<div class="label-pic"><svg viewBox="0 0 400 300" role="img" aria-label="${esc(d.title)}">${d.svg}${marks}</svg></div>
+    ${checked ? '' : `<div class="label-pool">${pool.map(j => `<button class="lchip ${sel === j ? 'on' : ''}" data-act="labelPick" data-j="${j}">${esc(d.points[j].a)}</button>`).join('') || '<span class="muted small">Alle Begriffe verteilt – jetzt prüfen!</span>'}</div>`}
+    <div class="label-rows">${rows}</div>
+    <div id="lfb">${checked ? `<div class="feedback ${S.right === d.points.length ? 'ok' : 'bad'}">${S.right === d.points.length ? '✓ Alles richtig – super!' : `${S.right} von ${d.points.length} richtig. Die richtigen Begriffe stehen bei den roten Feldern.`}</div>` : ''}</div>
+    <div class="footer-actions">${checked ? `<button class="btn" data-act="labelAgain">🔁 Nochmal</button><a class="btn primary" href="#/beschriften">Fertig</a>` : `<button class="btn primary" data-act="labelCheck" ${pool.length ? 'disabled' : ''}>Prüfen</button>`}</div>`;
+}
+A.labelPick = el => { if (S?.kind !== 'label' || S.checked) return; const j = +el.dataset.j; S.sel = S.sel === j ? null : j; renderLabel(); };
+A.labelSlot = el => {
+  if (S?.kind !== 'label' || S.checked) return;
+  const i = +el.dataset.i;
+  if (S.sel !== null) {
+    if (S.place[i] !== null) S.pool.push(S.place[i]);
+    S.place[i] = S.sel; S.pool = S.pool.filter(j => j !== S.sel); S.sel = null;
+  } else if (S.place[i] !== null) { S.pool.push(S.place[i]); S.place[i] = null; }
+  else return toast('Tippe zuerst unten auf einen Begriff.', 1800);
+  renderLabel();
+};
+A.labelCheck = () => {
+  if (S?.kind !== 'label' || S.pool.length) return;
+  const d = S.d;
+  S.res = S.place.map((j, i) => j === i || d.points[j].a === d.points[i].a);
+  S.right = S.res.filter(Boolean).length; S.checked = true;
+  let last;
+  for (const ok of S.res) last = recordAnswer(ok, d.subject, 'label');
+  data.labelBest = { ...(data.labelBest || {}), [d.id]: Math.max(S.right, data.labelBest?.[d.id] || 0) }; save();
+  if (last) handleEvents({ ...last, ok: S.right === d.points.length });
+  renderLabel();
+};
+A.labelAgain = () => startLabel(S.d.id);
+
+/* ========== Mathe: Funktionen zum Anschauen ========== */
+const FUNC_TOPIC = { id: 'funktion', icon: '📈', name: 'Lineare Funktionen (Graph)' };
+const GX = v => 150 + v * 25, GY = v => 150 - v * 25; // −6 … 6
+const fracTxt = k => { const r = Math.round(k * 2); return Number.isInteger(k) ? String(k).replace('-', '−') : `${r < 0 ? '−' : ''}${Math.abs(r)}/2`; };
+const lineTxt = (k, d) => `y = ${k === 0 ? '' : k === 1 ? 'x' : k === -1 ? '−x' : fracTxt(k) + 'x'}${d ? (k === 0 ? fracTxt(d) : ` ${d < 0 ? '−' : '+'} ${Math.abs(d)}`) : k === 0 ? '0' : ''}`;
+function graphSVG(lines = [], pts = [], extra = '') {
+  let g = '';
+  for (let i = -6; i <= 6; i++) g += `<line x1="${GX(i)}" y1="0" x2="${GX(i)}" y2="300" class="gl ${i === 0 ? 'ax' : ''}"/><line x1="0" y1="${GY(i)}" x2="300" y2="${GY(i)}" class="gl ${i === 0 ? 'ax' : ''}"/>`;
+  for (let i = -5; i <= 5; i++) if (i) g += `<text x="${GX(i)}" y="${GY(0) + 13}" class="gn">${i}</text><text x="${GX(0) - 8}" y="${GY(i) + 4}" class="gn">${i}</text>`;
+  g += `<text x="292" y="${GY(0) - 6}" class="gn">x</text><text x="${GX(0) + 8}" y="12" class="gn">y</text>`;
+  const ln = lines.map(([k, d, c]) => `<line x1="${GX(-7)}" y1="${GY(-7 * k + d)}" x2="${GX(7)}" y2="${GY(7 * k + d)}" stroke="${c}" stroke-width="3"/>`).join('');
+  const pt = pts.map(([x, y, c]) => `<circle cx="${GX(x)}" cy="${GY(y)}" r="6" fill="${c || '#e5484d'}" stroke="#fff" stroke-width="2"/>`).join('');
+  return `<svg viewBox="0 0 300 300" class="graph" id="graph">${g}${ln}${extra}${pt}</svg>`;
+}
+// Gerade durch die zwei getippten Punkte (auch senkrecht möglich)
+function userLineSVG() {
+  if (S.pts.length < 2) return '';
+  const [[x1, y1], [x2, y2]] = S.pts, c = S.checked && !S.ok ? '#e5484d' : '#5b5bd6';
+  if (x1 === x2) return `<line x1="${GX(x1)}" y1="0" x2="${GX(x1)}" y2="300" stroke="${c}" stroke-width="3"/>`;
+  const k = (y2 - y1) / (x2 - x1), d = y1 - k * x1;
+  return `<line x1="${GX(-7)}" y1="${GY(-7 * k + d)}" x2="${GX(7)}" y2="${GY(7 * k + d)}" stroke="${c}" stroke-width="3"/>`;
+}
+const FUNC_MODES =[['entdecken', '🔎 Entdecken'], ['ablesen', '👀 Ablesen'], ['zeichnen', '✏️ Zeichnen'], ['schnitt', '✖️ Schnittpunkt']];
+const randK = () => [-3, -2, -1, -0.5, 0.5, 1, 2, 3][Math.floor(Math.random() * 8)];
+const randD = () => Math.floor(Math.random() * 9) - 4;
+function startFunc(mode = 'entdecken') {
+  setHeader('Funktionen', '#/fach/mathe', SUBJECTS.mathe?.color);
+  S = { kind: 'func', mode, k: 1, d: 0, n: 0, right: 0, helped: false };
+  newFuncTask(); renderFunc();
+}
+function newFuncTask() {
+  S.checked = false; S.helped = false; S.pts = [];
+  if (S.mode === 'ablesen' || S.mode === 'zeichnen') { S.k = randK(); S.d = randD(); if (S.mode === 'zeichnen' && !Number.isInteger(S.k)) S.d = randD(); }
+  if (S.mode === 'schnitt') {
+    for (;;) {
+      const x0 = Math.floor(Math.random() * 7) - 3, y0 = Math.floor(Math.random() * 7) - 3;
+      const ks = shuffle([-2, -1, -0.5, 0.5, 1, 2]), k1 = ks[0], k2 = ks[1], d1 = y0 - k1 * x0, d2 = y0 - k2 * x0;
+      if (Number.isInteger(d1) && Number.isInteger(d2) && Math.abs(d1) <= 5 && Math.abs(d2) <= 5) { Object.assign(S, { x0, y0, k1, k2, d1, d2 }); break; }
+    }
+  }
+}
+const FUNC_HELP = {
+  ablesen: 'd ist die Stelle, an der die Gerade die y-Achse schneidet. Für k gehst du von einem Punkt der Geraden 1 nach rechts und schaust, wie viel es hinauf (+) oder hinunter (−) geht. Geht es erst nach 2 Schritten um 1 hinauf, ist k = 1/2.',
+  zeichnen: 'Setz den ersten Punkt bei (0 | d) auf die y-Achse. Von dort gehst du 1 nach rechts und k nach oben (oder unten, wenn k negativ ist). Bei k = 1/2 gehst du 2 nach rechts und 1 nach oben.',
+  schnitt: 'Der Schnittpunkt ist der Punkt, an dem sich die beiden Geraden kreuzen. Lies zuerst die x-Koordinate (nach rechts/links), dann die y-Koordinate (nach oben/unten) ab. Er erfüllt beide Gleichungen – das kannst du durch Einsetzen prüfen.',
+};
+function renderFunc() {
+  const nav = `<div class="segmented subnav">${FUNC_MODES.map(([k, l]) => `<button class="${k === S.mode ? 'on' : ''}" data-act="funcMode" data-v="${k}">${l}</button>`).join('')}</div>`;
+  let body = '';
+  if (S.mode === 'entdecken') {
+    body = `${graphSVG([[S.k, S.d, '#5b5bd6']], [[0, S.d, '#e5484d'], [1, S.k + S.d, '#16a34a']])}
+      <p class="center" style="font-size:22px;margin:6px 0"><b id="feq">${lineTxt(S.k, S.d)}</b></p>
+      <div class="card"><label class="small">Steigung k = <b id="fkv">${fracTxt(S.k)}</b></label><input type="range" min="-3" max="3" step="0.5" value="${S.k}" id="fk" style="width:100%">
+      <label class="small">Achsenabschnitt d = <b id="fdv">${fracTxt(S.d)}</b></label><input type="range" min="-5" max="5" step="1" value="${S.d}" id="fd" style="width:100%">
+      <p class="muted small" style="margin:8px 0 0">🔴 Hier schneidet die Gerade die y-Achse: (0 | d). 🟢 Einen Schritt weiter rechts ist die Gerade um k höher. k &gt; 0: steigt · k &lt; 0: fällt · k = 0: waagrecht.</p></div>`;
+  } else if (S.mode === 'ablesen') {
+    body = `${graphSVG([[S.k, S.d, '#5b5bd6']])}
+      <p class="center"><b>Welche Funktion ist das? y = k·x + d</b></p>
+      <div class="row" style="gap:10px" id="ff"><label class="field" style="flex:1"><span>k =</span><input class="input" inputmode="text" id="ik" autocomplete="off"></label><label class="field" style="flex:1"><span>d =</span><input class="input" inputmode="numeric" id="id" autocomplete="off"></label></div>`;
+  } else if (S.mode === 'zeichnen') {
+    body = `<p class="center" style="font-size:20px;margin:6px 0">Zeichne <b>${lineTxt(S.k, S.d)}</b></p>
+      <p class="muted small center" style="margin:0 0 6px">Tippe zwei Punkte der Geraden ins Koordinatensystem.</p>
+      ${graphSVG([], S.pts.map(p => [p[0], p[1], '#5b5bd6']), userLineSVG() + (S.checked && !S.ok ? `<line x1="${GX(-7)}" y1="${GY(-7 * S.k + S.d)}" x2="${GX(7)}" y2="${GY(7 * S.k + S.d)}" stroke="#16a34a" stroke-width="3" stroke-dasharray="6 5"/>` : ''))}`;
+  } else {
+    body = `${graphSVG([[S.k1, S.d1, '#5b5bd6'], [S.k2, S.d2, '#f59e0b']])}
+      <p class="center"><b style="color:#5b5bd6">${lineTxt(S.k1, S.d1)}</b> · <b style="color:#d97706">${lineTxt(S.k2, S.d2)}</b><br>Wo schneiden sich die beiden Geraden?</p>
+      <div class="row" style="gap:10px" id="ff"><label class="field" style="flex:1"><span>x =</span><input class="input" inputmode="numeric" id="ix" autocomplete="off"></label><label class="field" style="flex:1"><span>y =</span><input class="input" inputmode="numeric" id="iy" autocomplete="off"></label></div>`;
+  }
+  const task = S.mode !== 'entdecken';
+  view.innerHTML = `${nav}${body}<div id="ffb"></div>
+    ${task ? `<div class="row-between" style="margin-top:12px">${S.checked ? '<span></span>' : `<button class="btn small" data-act="funcHelp">💡 Erklärung</button>`}
+      ${S.checked ? `<button class="btn primary" data-act="funcNext">Nächste Aufgabe →</button>` : `<button class="btn primary" data-act="funcCheck" ${S.mode === 'zeichnen' && S.pts.length < 2 ? 'disabled' : ''}>Prüfen</button>`}</div>
+      <p class="muted small center">${S.n ? `${S.right} von ${S.n} richtig` : ''}</p>` : ''}`;
+  if (S.mode === 'entdecken') {
+    // nur Graph + Texte neu zeichnen, damit der Schieberegler beim Ziehen nicht verloren geht
+    const upd = () => { $('#graph').outerHTML = graphSVG([[S.k, S.d, '#5b5bd6']], [[0, S.d, '#e5484d'], [1, S.k + S.d, '#16a34a']]); $('#feq').textContent = lineTxt(S.k, S.d); $('#fkv').textContent = fracTxt(S.k); $('#fdv').textContent = fracTxt(S.d); };
+    $('#fk').addEventListener('input', e => { S.k = +e.target.value; upd(); });
+    $('#fd').addEventListener('input', e => { S.d = +e.target.value; upd(); });
+  }
+  if (S.mode === 'zeichnen' && !S.checked) $('#graph').addEventListener('pointerdown', e => {
+    const svg = $('#graph'), r = svg.getBoundingClientRect();
+    const x = Math.round(((e.clientX - r.left) / r.width * 300 - 150) / 25), y = Math.round((150 - (e.clientY - r.top) / r.height * 300) / 25);
+    if (Math.abs(x) > 6 || Math.abs(y) > 6) return;
+    const i = S.pts.findIndex(p => p[0] === x && p[1] === y);
+    if (i >= 0) S.pts.splice(i, 1); else { if (S.pts.length >= 2) S.pts.shift(); S.pts.push([x, y]); }
+    renderFunc();
+  });
+  if (S.helped && task && !S.checked) $('#ffb').innerHTML = `<div class="feedback neutral">💡 ${FUNC_HELP[S.mode]}</div>`;
+  if (S.fb) { $('#ffb').innerHTML = S.fb; }
+}
+A.funcMode = el => { S.mode = el.dataset.v; S.fb = ''; newFuncTask(); renderFunc(); };
+A.funcHelp = () => { S.helped = true; renderFunc(); };
+A.funcNext = () => { S.fb = ''; newFuncTask(); renderFunc(); };
+A.funcCheck = () => {
+  if (S.checked) return;
+  let ok, sol;
+  if (S.mode === 'ablesen') {
+    const a = checkNumber($('#ik').value, S.k, 0.001), b = checkNumber($('#id').value, S.d, 0.001);
+    if (a === null || b === null) return ($('#ffb').innerHTML = '<div class="feedback bad">Bitte beide Felder mit einer Zahl ausfüllen (z. B. 2, −1, 1/2).</div>');
+    ok = a && b; sol = `${lineTxt(S.k, S.d)} (k = ${fracTxt(S.k)}, d = ${fracTxt(S.d)})`;
+  } else if (S.mode === 'zeichnen') {
+    const on = ([x, y]) => Math.abs(S.k * x + S.d - y) < 0.001;
+    ok = S.pts.length === 2 && S.pts.every(on); S.ok = ok;
+    sol = `z. B. (0 | ${S.d}) und (${Number.isInteger(S.k) ? 1 : 2} | ${S.k * (Number.isInteger(S.k) ? 1 : 2) + S.d}) – die grün gestrichelte Gerade`;
+  } else {
+    const a = checkNumber($('#ix').value, S.x0, 0.001), b = checkNumber($('#iy').value, S.y0, 0.001);
+    if (a === null || b === null) return ($('#ffb').innerHTML = '<div class="feedback bad">Bitte x und y ausfüllen.</div>');
+    ok = a && b; sol = `S(${S.x0} | ${S.y0})`.replace(/-/g, '−');
+  }
+  S.checked = true; S.n++; if (ok) S.right++;
+  S.fb = `<div class="feedback ${ok ? 'ok' : 'bad'}">${ok ? (S.helped ? '✓ Richtig – mit Erklärung 💡' : '✓ Richtig!') : `✗ Richtig wäre: ${sol}`}</div>`;
+  handleEvents(recordAnswer(ok, 'mathe', 'math', { helped: S.helped, topic: 'funktion' }));
+  renderFunc();
+  view.querySelectorAll('#ff input').forEach(i => { i.readOnly = true; });
+};
+
+/* ========== Rückblick nach der Schularbeit ========== */
+const REVIEW_DAYS = [1, 3, 7, 14, 21];
+const reviewOf = examId => (data.examReviews || []).find(r => r.examId === examId);
+const reviewDates = r => REVIEW_DAYS.map(n => addDays(r.date, n));
+const reviewDayDone = (r, d) => (dayData(d).s?.[r.subject]?.a || 0) >= 10;
+// offene Rückblicke: Schularbeit vorbei (höchstens 3 Wochen), noch nichts eingetragen
+const pendingReviews = () => pastExams().filter(e => e.date >= addDays(todayStr(), -21) && !reviewOf(e.id) && SUBJECTS[e.subject]);
+// heute fälliges Rückblick-Training
+const reviewToday = () => (data.examReviews || []).find(r => r.weak?.length && reviewDates(r).includes(todayStr()) && !reviewDayDone(r, todayStr()));
+function reviewHomeHTML() {
+  const r = reviewToday();
+  if (r) { const e = examById(r.examId); return nudge('🔁', `Rückblick: ${e ? examTitle(e) : 'Schularbeit'}`, `Heute die Fehler-Themen wiederholen (Runde ${reviewDates(r).indexOf(todayStr()) + 1} von ${REVIEW_DAYS.length}).`, `#/rueckblick/${r.examId}`); }
+  const p = pendingReviews()[0];
+  return p ? nudge('📝', `Wie lief ${examTitle(p)}?`, 'Trag ein, wo du Fehler hattest – die Lernbox übt genau das mit dir.', `#/rueckblick/${p.id}`) : '';
+}
+function renderReview(examId) {
+  const e = examById(examId);
+  if (!e || !SUBJECTS[e.subject]) return go('#/plan');
+  setHeader('Rückblick', '#/plan', SUBJECTS[e.subject].color);
+  const r = reviewOf(e.id);
+  const decks = e.deckIds.map(deckById).filter(Boolean), topics = e.topics || [];
+  if (!r || S?.editReview) {
+    const sel = new Set((r?.weak || []).map(w => w.kind + ':' + w.id));
+    const opt = (kind, id, label) => `<label class="li check"><span>${label}</span><input type="checkbox" data-w="${kind}:${id}" ${sel.has(kind + ':' + id) ? 'checked' : ''}></label>`;
+    view.innerHTML = `<div class="card"><b>${SUBJECTS[e.subject].icon} ${esc(examTitle(e))}</b><div class="muted small">${fmtDay(e.date)}</div></div>
+      <h3 class="section-title">Bei welchen Themen hattest du Fehler?</h3>
+      <p class="muted small" style="margin-top:0">Schau dir die zurückgegebene ${esc(EXAM_TYPES[e.type] || "Schularbeit")} an und hake ehrlich alles an, wo etwas falsch war. Die Lernbox wiederholt diese Themen dann nach 1, 3, 7, 14 und 21 Tagen mit dir – so bleibt es hängen.</p>
+      ${decks.length || topics.length ? `<div class="list">${decks.map(d => opt('deck', d.id, '🃏 ' + esc(d.name))).join('')}${topics.map(t => opt('topic', t, '📐 ' + esc(topicName(t)))).join('')}</div>`
+        : `<p class="muted">Für diese Schularbeit waren keine Themen eingetragen. Wähl Stapel aus dem Fach:</p><div class="list">${data.decks.filter(d => d.subject === e.subject).map(d => opt('deck', d.id, '🃏 ' + esc(d.name))).join('') || '<div class="muted">Keine Stapel vorhanden.</div>'}</div>`}
+      <div class="stack" style="margin-top:14px"><button class="btn primary" data-act="reviewSave" data-id="${e.id}">Speichern</button>
+        ${r ? '' : `<button class="btn" data-act="reviewSave" data-id="${e.id}" data-none="1">😎 Ich hatte keine Fehler</button>`}</div>`;
+    return;
+  }
+  const dates = reviewDates(r), t = todayStr();
+  const link = w => w.kind === 'topic' ? `<a class="topic" href="#/mathe/${w.id}"><span>📐</span>${esc(topicName(w.id))}</a>` : deckById(w.id) ? `<a class="topic" href="#/lernen/${w.id}/frei"><span>🃏</span>${esc(deckById(w.id).name)}</a>` : '';
+  view.innerHTML = `<div class="card"><b>${SUBJECTS[e.subject].icon} ${esc(examTitle(e))}</b><div class="muted small">${fmtDay(e.date)}${data.grades.some(g => g.examId === e.id) ? '' : ` · <a href="#" data-act="gradeFromExam" data-id="${e.id}">Note eintragen</a>`}</div></div>
+    ${r.weak.length ? `<h3 class="section-title">Deine Fehler-Themen</h3><div class="topic-grid">${r.weak.map(link).join('')}</div>
+      <h3 class="section-title">Wiederholungs-Plan</h3>
+      <div class="list">${dates.map((d, i) => `<div><span>Runde ${i + 1} · ${fmtDay(d)}</span><span>${reviewDayDone(r, d) ? '✅' : d < t ? '<span class="muted">verpasst</span>' : d === t ? '<b>heute</b>' : '<span class="muted">geplant</span>'}</span></div>`).join('')}</div>
+      <p class="muted small">Eine Runde zählt als geschafft, wenn du an dem Tag mindestens 10 Aufgaben in ${esc(SUBJECTS[e.subject].name)} löst.</p>`
+      : '<div class="feedback ok">😎 Keine Fehler eingetragen – stark!</div>'}
+    <div class="footer-actions"><button class="btn small" data-act="reviewEdit" data-id="${e.id}">Themen ändern</button></div>`;
+}
+A.reviewSave = el => {
+  const e = examById(el.dataset.id);
+  if (!e) return;
+  const weak = el.dataset.none ? [] : [...view.querySelectorAll('[data-w]:checked')].map(c => { const [kind, ...id] = c.dataset.w.split(':'); return { kind, id: id.join(':') }; });
+  if (!el.dataset.none && !weak.length) return toast('Hake mindestens ein Thema an – oder tippe auf „Ich hatte keine Fehler“.', 3500);
+  const old = reviewOf(e.id);
+  data.examReviews = (data.examReviews || []).filter(r => r.examId !== e.id);
+  data.examReviews.push({ id: 'rev-' + e.id, examId: e.id, subject: e.subject, date: old?.date || todayStr(), weak, upd: Date.now() });
+  save(); S = null; toast(weak.length ? '🔁 Gespeichert – die Wiederholungen sind geplant!' : '😎 Super!'); renderReview(e.id);
+};
+A.reviewEdit = el => { S = { editReview: true }; renderReview(el.dataset.id); };
+
+/* ========== Wochenbericht per Push ========== */
+function nextReportAt() {
+  const d = new Date(); d.setHours(18, 0, 0, 0);
+  const add = (7 - d.getDay()) % 7; d.setDate(d.getDate() + add);
+  if (d.getTime() <= Date.now() + 60000) d.setDate(d.getDate() + 7);
+  return d.getTime();
+}
+function weeklyPushText(at) {
+  const end = dateStrOf(at), days = Array.from({ length: 7 }, (_, i) => addDays(end, i - 6)), s = sumDays(days.filter(d => d <= todayStr()));
+  const subs = Object.entries(s.s).filter(([k, v]) => SUBJECTS[k] && v.a >= 5);
+  const weak = subs.slice().sort((a, b) => a[1].c / a[1].a - b[1].c / b[1].a)[0], strong = subs.slice().sort((a, b) => b[1].c / b[1].a - a[1].c / a[1].a)[0];
+  const ex = upcomingExams().find(e => e.date > end);
+  const parts = [`${s.active}/7 Tage gelernt`, `${s.a} Antworten${s.aKnown ? `, ${pct(s.c, s.aKnown)} % richtig` : ''}`, `🔥 Streak ${currentStreak()}`];
+  if (strong && weak && strong[0] !== weak[0]) parts.push(`💪 ${SUBJECTS[strong[0]].name} · 🎯 ${SUBJECTS[weak[0]].name}`);
+  if (ex) { const left = computePlan(ex).daysLeft - daysBetweenStr(todayStr(), end); if (left > 0) parts.push(`📝 ${examTitle(ex)} ${countdown(left)}`); }
+  const stand = todayStr() === end ? '' : ` (Stand ${dayLabel(todayStr())})`;
+  return { at, title: '📊 Lernbox-Wochenbericht', body: parts.join(' · ') + stand };
+}
+function reportBoxHTML() {
+  const st = pushState();
+  if (!st.id) return '';
+  return `<h3 class="section-title">📤 Wochenbericht teilen</h3>
+    ${st.reportTo ? `<div class="card"><div class="feedback ok" style="margin:0 0 10px">✓ Geteilt – jeden Sonntag um 18:00 bekommt das verbundene Gerät eine kurze Zusammenfassung.</div>
+        <p class="small" style="margin:0"><b>So sieht sie aus:</b><br>${esc(weeklyPushText(nextReportAt()).body)}</p>
+        <button class="btn small danger" style="margin-top:10px" data-act="reportUnlink">Nicht mehr teilen</button></div>`
+      : `<div class="card"><p class="small" style="margin-top:0">Jemand (z. B. dein Bruder) kann jeden Sonntag eine kurze Zusammenfassung bekommen: Lerntage, Antworten, Streak, nächste Schularbeit – keine Karten, keine Noten. Dafür erzeugt das andere Gerät einen Code, den du hier eingibst.</p>
+        <div class="row" style="gap:8px"><input class="input" id="repCode" inputmode="numeric" maxlength="7" placeholder="6-stelliger Code" style="flex:1"><button class="btn primary" data-act="reportLink">Verbinden</button></div></div>`}
+    <h3 class="section-title">📥 Wochenbericht empfangen</h3>
+    <div class="card"><p class="small" style="margin-top:0">Du willst auf <b>diesem</b> Gerät die Wochenberichte von jemand anderem bekommen? Erzeuge einen Code und lass ihn auf dem anderen Gerät eingeben.</p>
+      ${st.watchCode && st.watchUntil > Date.now() ? `<p class="center" style="font-size:34px;letter-spacing:6px;margin:6px 0"><b>${st.watchCode}</b></p><p class="muted small center" style="margin:0">gültig bis ${new Date(st.watchUntil).toTimeString().slice(0, 5)} Uhr</p>`
+        : '<button class="btn" data-act="reportWatch">🔑 Code erzeugen</button>'}</div>`;
+}
+A.reportWatch = async () => {
+  const st = pushState();
+  try { const r = await pushApi('/watch', { id: st.id, token: st.token }); setPushState({ ...pushState(), watchCode: r.code, watchUntil: Date.now() + 3600000 }); renderReminders(); }
+  catch (e) { toast('Das hat nicht geklappt: ' + e.message, 4000); }
+};
+A.reportLink = async () => {
+  const st = pushState(), code = ($('#repCode')?.value || '').replace(/\D/g, '');
+  if (code.length !== 6) return toast('Der Code hat 6 Ziffern.');
+  try {
+    await pushApi('/link', { id: st.id, token: st.token, code });
+    setPushState({ ...pushState(), reportTo: true, lastSig: '' }); syncReminders(0);
+    toast('✓ Verbunden – der erste Bericht kommt am Sonntag um 18:00.', 4000); renderReminders();
+  } catch (e) { toast(e.message, 4000); }
+};
+A.reportUnlink = async () => {
+  if (!confirm('Wochenbericht nicht mehr teilen?')) return;
+  const st = pushState();
+  try { await pushApi('/unlink', { id: st.id, token: st.token }); } catch { /* egal */ }
+  const s = pushState(); delete s.reportTo; s.lastSig = ''; setPushState(s); toast('Wird nicht mehr geteilt'); renderReminders();
 };
 
 /* ---------- Statistik ---------- */
@@ -2691,6 +3166,8 @@ function renderSettings() {
       <a class="li" href="#/haustier"><span>🐉 Lern-Haustier</span><span class="muted">›</span></a>
       <a class="li" href="#/erinnerungen"><span>🔔 Erinnerungen</span><span class="muted">${pushState().id ? 'an' : 'aus'} ›</span></a>
       <a class="li" href="#/fokus"><span>🍅 Fokus-Timer</span><span class="muted">›</span></a>
+      <a class="li" href="#/beschriften"><span>🖍️ Bilder beschriften</span><span class="muted">Bio & Geschichte ›</span></a>
+      ${adventInfo() ? '<a class="li" href="#/advent"><span>🎄 Adventskalender</span><span class="muted">›</span></a>' : ''}
       <a class="li" href="#/tagebuch"><span>📜 Lerntagebuch</span><span class="muted">${(data.journal || []).length} Einträge ›</span></a>
       <label class="li check"><span>🔊 Belohnungs-Töne</span><input type="checkbox" id="setSound" ${data.settings.sound !== false ? 'checked' : ''}></label>
       <a class="li" href="#/bericht"><span>📤 Wochenbericht</span><span class="muted">›</span></a>
