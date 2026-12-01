@@ -1175,7 +1175,7 @@ function topicSearch(subject, q) {
     }
     if (score) out.push({ ...it, score, hit });
   }
-  return out.sort((a, b) => b.score - a.score).slice(0, 6);
+  return out.sort((a, b) => b.score - a.score || (b.key.startsWith('t:') - a.key.startsWith('t:'))).slice(0, 6);
 }
 // Neues Thema anlegen: passende Karten aus Lehrplan/Stapeln übernehmen, Rest aus Wikipedia
 const NO_WIKI = /\b(lektion|unit|vokabel|vokabeln|kapitel|seite|seiten|buch|arbeitsblatt|übung|s\.)\b|\d+\s*[-–]\s*\d+/i;
@@ -1333,8 +1333,12 @@ function renderExamForm(id) {
       if (!parts.length) return;
       const msg = [];
       for (const part of parts) {
-        const best = topicSearch(e.subject, part)[0];
-        if (best && best.score >= 60) { sel.add(best.key); msg.push(`${best.icon} ${best.label}`); }
+        const res = topicSearch(e.subject, part), best = res[0];
+        if (best && best.score >= 60) {
+          sel.add(best.key); msg.push(`${best.icon} ${best.label}`);
+          // Mathe: zur Übung auch die Theorie-Karten (und umgekehrt), damit Rechnen UND Begriffe drankommen
+          if (e.subject === 'mathe') { const other = res.find(x => x.score >= 60 && x.key.startsWith('t:') !== best.key.startsWith('t:')); if (other) sel.add(other.key); }
+        }
         else { sel.add('n:' + part.slice(0, 60)); msg.push(`✨ ${part} (neu)`); }
       }
       drawSel();
@@ -1616,7 +1620,18 @@ function probeSource(target) {
     return { title: SUBJECTS[k].name, subject: k, examId: null, cards: cardsOfSubject(k), topics: k === 'mathe' ? TOPICS.filter(t => t.lp).map(t => t.id) : [] };
   }
   const e = examById(target);
-  return e ? { title: examTitle(e), subject: e.subject, examId: e.id, cards: examCards(e), topics: e.topics || [] } : null;
+  if (!e) return null;
+  let topics = [...(e.topics || [])];
+  if (e.subject === 'mathe') {
+    // Stapelnamen wie „Gleichungen & Funktionen“ in Teile zerlegen und passende Übungen suchen
+    for (const id of e.deckIds) {
+      const d = deckById(id); if (!d) continue;
+      for (const part of d.name.split(/\s*(?:&|,|\/|\bund\b)\s*/)) for (const r of topicSearch('mathe', part)) if (r.score >= 60 && r.key.startsWith('t:')) topics.push(r.key.slice(2));
+    }
+    topics = [...new Set(topics)];
+    if (!topics.length) topics = TOPICS.filter(t => t.lp).map(t => t.id); // keine passende Übung gefunden → Stoff der 5. Klasse
+  }
+  return { title: examTitle(e), subject: e.subject, examId: e.id, cards: examCards(e), topics };
 }
 function startProbe(target) {
   const src = probeSource(target);
@@ -1644,9 +1659,10 @@ A.probeMin = el => { S.min = +el.dataset.v; renderProbeSetup(); };
 A.probeGo = () => {
   const { src, n, min, target } = S;
   const items = [];
-  const nMath = src.topics.length ? (src.cards.length ? Math.round(n / 2) : n) : 0;
+  const nMath = src.topics.length ? (src.cards.length ? Math.round(n * (src.subject === 'mathe' ? 0.7 : 0.5)) : n) : 0; // Mathe: 70 % Rechenaufgaben
+  const order = shuffle(src.topics);
   for (let i = 0; i < nMath; i++) {
-    const tp = TOPICS.find(t => t.id === src.topics[i % src.topics.length]);
+    const tp = TOPICS.find(t => t.id === order[i % order.length]);
     if (tp) items.push({ kind: 'math', task: { ...tp.gen(), topicId: tp.id }, label: tp.name.replace('­', '') });
   }
   for (const c of shuffle(src.cards).slice(0, n - items.length)) {
