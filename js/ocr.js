@@ -110,7 +110,7 @@ export async function recognizeImage(file, langs, onProgress) {
       const { data } = await watchdog(worker.recognize(canvas));
       const text = cleanText(data.text || '');
       let table = null;
-      try { table = vocabTable(data); } catch (e) { console.warn(e); }
+      try { table = vocabTable(data, langs.split('+')[0]); } catch (e) { console.warn(e); }
       if (location.hostname === 'localhost') window.__ocrData = data; // nur für Tests am PC
       return { text, table, conf: Math.round(data.confidence || 0), words: (text.match(/\p{L}{2,}/gu) || []).length };
     } finally { canvas.width = canvas.height = 0; }
