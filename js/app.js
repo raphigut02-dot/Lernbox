@@ -11,7 +11,7 @@ import { createPad } from './pad.js';
 import { EXPLAIN, explainKey } from './erklaerung.js';
 import { speak, langFor, canSpeak } from './speech.js';
 import { wikiTerm, wikiSearch, wikiSummary, wikiIntro } from './wiki.js';
-import { hostSync, joinSync, errorText } from './sync.js';
+import { ACCOUNTS, konto, login, logout, syncNow, initKonto, kontoStatus, needsApply } from './konto.js';
 import { frTask, laTask, FR_TENSES, LA_TENSES, frGenerate, laGenerate, LA_KLASSEN } from './konjugation.js';
 import { pickEvents, yearText } from './zeitstrahl.js';
 import { challengeStatus, claimChallenges, weekKey, CHALLENGE_XP } from './challenges.js';
@@ -172,6 +172,8 @@ function route() {
   const tab = !p0 ? 'start' : (p0 === 'fach' && p1 === 'mathe') || (p0 === 'mathe' && topicSubject(p1) === 'mathe') || p0 === 'funktionen' ? 'mathe' : p0 === 'mathe' ? 'start' : ['aufgaben', 'noten', 'stundenplan', 'probe', 'rueckblick', 'unterlagen'].includes(p0) ? 'plan' : p0 === 'bericht' ? 'erfolge' : p0;
   document.querySelectorAll('.tabbar a').forEach(a => a.classList.toggle('active', a.dataset.tab === tab));
   window.scrollTo(0, 0);
+  if (!konto() && !sessionStorage.getItem('lernbox-spaeter')) return renderLogin();
+  if (needsApply() && calmNow(p0, p1)) setTimeout(() => syncNow(), 300);
   switch (p0) {
     case 'fach': return renderSubject(p1);
     case 'stapel': return renderDeck(p1);
@@ -182,7 +184,7 @@ function route() {
     case 'plan': return p1 === 'neu' ? renderExamForm() : p1 === 'bearbeiten' ? renderExamForm(p2) : renderPlan();
     case 'import': return startImport(p1);
     case 'faecher': return renderSubjectManager();
-    case 'abgleich': return renderSync();
+    case 'abgleich': return renderKonto();
     case 'probe': return startProbe(p1);
     case 'fehler': return renderErrors();
     case 'hoeren': return startHear(p1);
@@ -1612,52 +1614,90 @@ function openWiki(term) {
   });
 }
 
-/* ---------- Geräte abgleichen ---------- */
-function renderSync() {
-  setHeader('Geräte abgleichen', '#/einstellungen');
-  S = { kind: 'sync', peer: null };
-  view.innerHTML = `<div class="card">
-      <p style="margin-top:0">Bring Karten, Lernstand, Schularbeiten und Erfolge von <b>zwei Geräten</b> (z. B. iPad und Handy) auf denselben Stand. Nichts wird überschrieben – beide Stände werden zusammengeführt.</p>
-      <p class="muted small" style="margin-bottom:0">So geht's: Auf beiden Geräten die Lernbox öffnen → hier am einen Gerät „Code anzeigen“, am anderen „Code eingeben“. Beide brauchen Internet. Die Daten gehen verschlüsselt direkt von Gerät zu Gerät.</p></div>
-    <div class="source-grid" style="margin-top:14px">
-      <button class="source" data-act="syncHost"><span>📱</span>Code anzeigen<small>an diesem Gerät</small></button>
-      <button class="source" data-act="syncJoin"><span>⌨️</span>Code eingeben<small>vom anderen Gerät</small></button></div>
-    <div id="syncBox" style="margin-top:16px"></div>`;
+/* ---------- Konto (Abgleich zwischen allen Geräten) ---------- */
+// Nur auf „ruhigen“ Seiten fremde Änderungen übernehmen – nie mitten im Lernen, in einem Fenster oder beim Tippen
+const CALM = ['', 'fach', 'erfolge', 'einstellungen', 'abgleich', 'aufgaben', 'noten', 'stundenplan', 'bericht', 'tagebuch', 'tipps', 'faecher', 'erinnerungen'];
+function calmNow(p0, p1) {
+  if (p0 === undefined) [p0, p1] = location.hash.replace(/^#\/?/, '').split('/');
+  const okRoute = CALM.includes(p0 || '') || (p0 === 'plan' && !p1);
+  return okRoute && !document.querySelector('.modal-bg, .celebrate') && !document.activeElement?.matches?.('input, textarea, select');
 }
-const syncDone = r => {
-  refreshSubjects();
-  $('#syncBox').innerHTML = `<div class="end" style="padding:10px"><div class="big">✅</div><h2>Abgeglichen!</h2>
-    <p>${r.cards > 0 ? `+${plural(r.cards, 'Karte', 'Karten')} dazugekommen` : 'Keine neuen Karten'}${r.decks > 0 ? ` · +${plural(r.decks, 'Stapel', 'Stapel')}` : ''}${r.exams > 0 ? ` · +${plural(r.exams, 'Schularbeit', 'Schularbeiten')}` : ''}</p>
-    <p>Lernstand und Erfolge sind jetzt auf beiden Geräten gleich (${r.total} Karten).</p>
-    <div class="stack" style="margin-top:14px"><a class="btn primary" href="#/">Fertig</a></div></div>`;
-};
-const syncErr = e => { const b = $('#syncBox'); if (b) b.innerHTML = `<div class="feedback bad">${esc(errorText(e))}</div>`; };
-A.syncHost = async () => {
-  S.peer?.destroy();
-  $('#syncBox').innerHTML = '<div class="ocr-progress"><div class="spinner"></div><b>Code wird erstellt …</b></div>';
-  const cb = {
-    code: c => { $('#syncBox').innerHTML = `<div class="card center"><p class="muted" style="margin-top:0">Gib diesen Code am anderen Gerät ein:</p>
-      <div class="sync-code">${c.slice(0, 3)} ${c.slice(3)}</div><div class="spinner" style="margin:16px auto 6px"></div><p class="muted small">Warte auf das andere Gerät … (Seite offen lassen)</p></div>`; },
-    connected: () => { $('#syncBox').innerHTML = '<div class="ocr-progress"><div class="spinner"></div><b>Verbunden – Daten werden abgeglichen …</b></div>'; },
-    retry: () => A.syncHost(),
-    done: syncDone, error: syncErr,
-  };
-  try { S.peer = await hostSync(cb); } catch (e) { syncErr(e); }
-};
-A.syncJoin = () => {
-  S.peer?.destroy();
-  $('#syncBox').innerHTML = `<form id="sj" class="card"><label class="muted small" style="font-weight:600">Code vom anderen Gerät</label>
-    <input class="input sync-input" name="code" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" placeholder="123 456" autocomplete="off" style="margin:8px 0 12px">
-    <button class="btn primary" style="width:100%">Verbinden</button></form>`;
-  $('#sj').addEventListener('submit', async e => {
-    e.preventDefault();
-    const code = e.target.code.value.replace(/\D/g, '');
-    if (code.length !== 6) return toast('Der Code hat 6 Ziffern.');
-    $('#syncBox').innerHTML = '<div class="ocr-progress"><div class="spinner"></div><b>Verbinde …</b></div>';
-    try { S.peer = await joinSync(code, { connected: () => { const b = $('#syncBox b'); if (b) b.textContent = 'Verbunden – Daten werden abgeglichen …'; }, done: syncDone, error: syncErr }); }
-    catch (err) { syncErr(err); }
+const hasLocalData = () => data.cards.length > 0 || (data.stats.xp || 0) > 0 || data.grades.length > 0 || data.exams.length > 0;
+const agoText = ms => { const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? 'gerade eben' : m < 60 ? `vor ${m} Min.` : `vor ${Math.round(m / 60)} Std.`; };
+
+function renderLogin() {
+  setHeader('Willkommen');
+  view.innerHTML = `<div class="card center"><div class="big" style="font-size:44px">📚</div>
+      <h2 style="margin:6px 0">Wer lernt hier?</h2>
+      <p class="muted small" style="margin-bottom:0">Mit deinem Konto ist dein Lernstand auf allen Geräten gleich – iPad, Handy und PC.</p></div>
+    <div class="source-grid" style="margin-top:14px">
+      ${Object.entries(ACCOUNTS).map(([k, a]) => `<button class="source" data-act="loginPick" data-acc="${k}"><span>${a.icon}</span>${esc(a.name)}<small>${esc(a.note)}</small></button>`).join('')}</div>
+    <p class="center" style="margin-top:18px"><button class="btn small" data-act="loginLater">Später anmelden</button></p>`;
+}
+A.loginLater = () => { sessionStorage.setItem('lernbox-spaeter', '1'); route(); };
+A.loginPick = el => {
+  const acc = el.dataset.acc, a = ACCOUNTS[acc];
+  modal(`<h2>${a.icon} ${esc(a.name)}</h2>
+    <form id="lf"><label class="muted small" style="font-weight:600">Passwort</label>
+      <input class="input" type="password" name="pw" autocomplete="current-password" style="margin:8px 0 6px">
+      <p class="muted small" style="margin:0 0 12px">Beim allerersten Anmelden legst du hier das Passwort für ${esc(a.name)} fest (mindestens 4 Zeichen). Auf jedem weiteren Gerät gibst du dasselbe ein.</p>
+      <div id="lfMsg"></div>
+      <div class="row"><button type="button" class="btn" data-close>Abbrechen</button><button class="btn primary">Anmelden</button></div></form>`, (m, close) => {
+    $('#lf', m).addEventListener('submit', async e => {
+      e.preventDefault();
+      const btn = e.target.querySelector('.btn.primary'), msg = $('#lfMsg', m);
+      btn.disabled = true; msg.innerHTML = '<div class="ocr-progress"><div class="spinner"></div><b>Anmelden …</b></div>';
+      try {
+        const r = await login(acc, e.target.pw.value);
+        close();
+        afterLogin(acc, r.neu);
+      } catch (err) { btn.disabled = false; msg.innerHTML = `<div class="feedback bad">${esc(err.message)}</div>`; }
+    });
   });
-  $('#sj input').focus();
+};
+// Was passiert mit den Daten, die schon auf diesem Gerät sind?
+function afterLogin(acc, neu) {
+  const finish = async fresh => {
+    view.innerHTML = '<div class="ocr-progress"><div class="spinner"></div><b>Lernstand wird abgeglichen …</b></div>';
+    await syncNow({ fresh });
+    if (kontoStatus.state === 'fehler') toast(kontoStatus.error + ' – der Abgleich wird später wiederholt.', 4000);
+    else toast(`✓ Angemeldet als ${ACCOUNTS[acc].name}`);
+    if (fresh) { location.hash = '#/'; location.reload(); } else { refreshSubjects(); go('#/'); }
+  };
+  if (!hasLocalData()) return finish(true);
+  modal(`<h2>Daten auf diesem Gerät</h2>
+    <p>Auf diesem Gerät ist schon gelernt worden (${plural(data.cards.length, 'Karte', 'Karten')}, ${data.stats.xp || 0} XP).${neu ? ' Das Konto ist noch leer.' : ''}</p>
+    <div class="stack">
+      <button class="btn primary" data-act="kontoKeep">Ins Konto übernehmen</button>
+      <button class="btn" data-act="kontoDrop">Verwerfen – nur den Stand vom Konto verwenden</button></div>`, (m, close) => {
+    A.kontoKeep = () => { close(); finish(false); };
+    A.kontoDrop = () => { if (!confirm('Die Lerndaten auf diesem Gerät werden gelöscht. Sicher?')) return; close(); finish(true); };
+  });
+}
+
+function renderKonto() {
+  const k = konto();
+  setHeader('Konto', '#/einstellungen');
+  if (!k) return renderLogin();
+  const a = ACCOUNTS[k.acc], st = kontoStatus;
+  const line = st.state === 'sync' ? '🔄 Wird gerade abgeglichen …' : st.state === 'fehler' ? `⚠️ ${esc(st.error)}` : st.at ? `✅ Abgeglichen ${agoText(st.at)}` : '…';
+  view.innerHTML = `<div class="card center"><div class="big" style="font-size:44px">${a.icon}</div>
+      <h2 style="margin:6px 0">${esc(a.name)}</h2><p class="muted" id="kontoLine" style="margin:0">${line}</p></div>
+    <div class="card" style="margin-top:12px"><p style="margin-top:0">Karten, Lernstand, Noten, Schularbeiten und Erfolge werden <b>automatisch</b> mit allen Geräten abgeglichen, auf denen dieses Konto angemeldet ist – beim Öffnen der App, nach dem Lernen und jede Minute.</p>
+      <p class="muted small" style="margin-bottom:0">Nichts wird überschrieben: Die Stände werden zusammengeführt. Ohne Internet lernst du ganz normal weiter, abgeglichen wird, sobald das Gerät wieder online ist.</p></div>
+    <div class="stack" style="margin-top:14px">
+      <button class="btn primary" data-act="kontoSync">🔄 Jetzt abgleichen</button>
+      <button class="btn" data-act="kontoSwitch">Abmelden / Konto wechseln</button></div>`;
+}
+A.kontoSync = async () => { await syncNow(); if (kontoStatus.state === 'fehler') toast(kontoStatus.error, 3500); else { toast('✓ Abgeglichen', 1500); refreshSubjects(); route(); } };
+A.kontoSwitch = async () => {
+  if (!confirm('Abmelden? Die Lerndaten verschwinden von diesem Gerät, bleiben aber im Konto gespeichert.')) return;
+  view.innerHTML = '<div class="ocr-progress"><div class="spinner"></div><b>Letzter Abgleich …</b></div>';
+  await syncNow();
+  if (kontoStatus.state === 'fehler' && !confirm(`Der letzte Abgleich hat nicht geklappt (${kontoStatus.error}). Was du seitdem auf diesem Gerät gelernt hast, geht beim Abmelden verloren. Trotzdem abmelden?`)) return route();
+  await logout();
+  sessionStorage.removeItem('lernbox-spaeter');
+  location.hash = '#/'; location.reload();
 };
 
 /* ---------- Fächer verwalten ---------- */
@@ -3863,7 +3903,7 @@ function renderSettings() {
       <a class="li" href="#/tagebuch"><span>📜 Lerntagebuch</span><span class="muted">${(data.journal || []).length} Einträge ›</span></a>
       <label class="li check"><span>🔊 Belohnungs-Töne</span><input type="checkbox" id="setSound" ${data.settings.sound !== false ? 'checked' : ''}></label>
       <a class="li" href="#/bericht"><span>📤 Wochenbericht</span><span class="muted">›</span></a>
-      <a class="li" href="#/abgleich"><span>🔄 Geräte abgleichen</span><span class="muted">iPad ↔ Handy ›</span></a>
+      <a class="li" href="#/abgleich"><span>☁️ Konto</span><span class="muted">${konto() ? esc(ACCOUNTS[konto().acc].name) : 'nicht angemeldet'} ›</span></a>
       ${canSpeak() ? `<label class="li check"><span>🔊 Vokabeln automatisch vorlesen<br><span class="muted small">Beim Lernen, im Quiz und beim Schreiben</span></span><input type="checkbox" id="setSpeak" ${data.settings.autoSpeak ? 'checked' : ''}></label>` : ''}
       <a class="li" href="#/faecher"><span>📚 Fächer verwalten</span><span class="muted">${activeKeys().length} aktiv ›</span></a>
       <button class="li" data-act="installHelp"><span>📲 App auf dem Home-Bildschirm</span><span class="muted">›</span></button>
@@ -3947,6 +3987,12 @@ if (!data.settings.goalCorrectOnly) {
 
 /* ---------- Start ---------- */
 window.addEventListener('hashchange', route);
+initKonto({
+  canApply: () => calmNow(),
+  applied: () => { refreshSubjects(); route(); },
+  status: st => { const el = $('#kontoLine'); if (el) el.textContent = st.state === 'sync' ? '🔄 Wird gerade abgeglichen …' : st.state === 'fehler' ? `⚠️ ${st.error}` : `✅ Abgeglichen ${agoText(st.at)}`; },
+  loggedOut: () => { toast('Bitte melde dich neu an.', 3500); route(); },
+});
 route();
 setInterval(tickFocus, 1000);
 navigator.storage?.persist?.().catch(() => {});

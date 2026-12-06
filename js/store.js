@@ -62,9 +62,20 @@ function load() {
 
 export const data = load();
 
+let saveHook = null;
+export const setSaveHook = f => { saveHook = f; };
 export function save() {
   try { localStorage.setItem(KEY, JSON.stringify(data)); }
   catch (e) { alert('Speichern fehlgeschlagen – ist der Speicher voll?'); }
+  saveHook?.();
+}
+// Für den Konto-Abgleich: fehlende Teile ergänzen bzw. den ganzen Stand ersetzen (ohne neuen Abgleich auszulösen)
+export const normalize = o => merge(defaults(), o || {});
+export function replaceData(obj) {
+  const n = normalize(obj);
+  for (const k of Object.keys(data)) delete data[k];
+  Object.assign(data, n);
+  try { localStorage.setItem(KEY, JSON.stringify(data)); } catch (e) { alert('Speichern fehlgeschlagen – ist der Speicher voll?'); }
 }
 
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
