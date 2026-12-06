@@ -1083,7 +1083,9 @@ async function runOCR(files) {
     if (S !== session) return; // Nutzerin hat die Seite inzwischen verlassen
     const errs = res.filter(r => r.error);
     if (errs.length === res.length) throw new Error(errs[0].error);
-    S.text = res.map(r => r.text).filter(Boolean).join('\n\n'); S.fromPhoto = true;
+    // Vokabeltabelle (Wort | Beispielsatz | Übersetzung) erkannt → nur Wort und Übersetzung übernehmen
+    S.tableFound = S.mode === 'vokabel' && res.some(r => r.table);
+    S.text = res.map(r => (S.mode === 'vokabel' && r.table) || r.text).filter(Boolean).join('\n\n'); S.fromPhoto = true;
     if (errs.length) toast(`⚠️ ${plural(errs.length, 'Foto', 'Fotos')} nicht lesbar: ${errs[0].error}`, 5000);
     if (res.some(r => !r.error && looksUnreadable(r))) unreadableHint();
     renderImportText();
@@ -1097,7 +1099,7 @@ async function runOCR(files) {
 
 function renderImportText() {
   view.innerHTML = `<h3 style="margin:4px 0 6px">${S.fromPhoto ? 'Erkannter Text' : 'Text einfügen'}</h3>
-    <p class="muted small" style="margin-top:0">${S.fromPhoto ? 'Prüfe den Text kurz und verbessere Erkennungsfehler.' : S.mode === 'vokabel' ? 'Eine Vokabel pro Zeile, z. B. <i>la maison – das Haus</i>.' : 'Füge einen Text ein, aus dem Lückentext-Karten werden sollen.'}</p>
+    <p class="muted small" style="margin-top:0">${S.fromPhoto && S.tableFound ? `📚 Vokabeltabelle erkannt: linke Spalte = ${esc(labels(deckById(S.deckId))[0])}, rechte Spalte = Übersetzung, Beispielsätze in der Mitte weggelassen. Prüfe die Zeilen kurz und lösche, was nicht dazugehört.` : S.fromPhoto ? 'Prüfe den Text kurz und verbessere Erkennungsfehler.' : S.mode === 'vokabel' ? 'Eine Vokabel pro Zeile, z. B. <i>la maison – das Haus</i>.' : 'Füge einen Text ein, aus dem Lückentext-Karten werden sollen.'}</p>
     <textarea class="input" id="impText" placeholder="${S.mode === 'vokabel' ? 'la maison – das Haus\nle chat – die Katze' : 'Text hier einfügen …'}">${esc(S.text)}</textarea>
     <div class="answer-row"><button class="btn" data-act="impBack">Zurück</button><button class="btn primary" data-act="impNext">Weiter →</button></div>`;
 }
@@ -3562,6 +3564,8 @@ async function untOCR(files) {
         const el = document.getElementById('untSt' + session.pages.indexOf(p)); if (el) el.textContent = p.status;
       });
       p.bad = looksUnreadable(lastOCR);
+      // Vokabeltabelle aus dem Buch: nur Wort und Übersetzung übernehmen, Beispielsätze weglassen
+      if (SUBJECTS[session.subject].foreign && lastOCR.table) { p.text = lastOCR.table; p.vocab = true; p.bad = false; }
     } catch (e) { p.error = e.message || 'Texterkennung fehlgeschlagen'; }
     p.busy = false; delete p.file;
     if (S === session) renderUnterlagen();

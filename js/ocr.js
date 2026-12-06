@@ -1,5 +1,6 @@
 // Texterkennung direkt im Gerät (Tesseract.js). Fotos verlassen das Gerät nicht.
 // Beim ersten Mal werden Programm und Sprachdaten geladen (danach im Speicher).
+import { vocabTable } from './tabelle.js';
 const TESSERACT_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
 let loading = null;
 
@@ -26,16 +27,18 @@ const STATUS = {
   'recognizing text': 'Text wird erkannt …',
 };
 
-// Bild verkleinern, in Graustufen umwandeln und Kontrast erhöhen → bessere Erkennung
-async function prepare(file) {
+// Bild verkleinern; mit bw=true zusätzlich in Schwarz/Weiß umwandeln (hilft bei Schatten und schlechtem Licht)
+async function prepare(file, bw) {
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Das Bild konnte nicht geöffnet werden – bitte ein normales Foto (JPG/PNG) wählen.')); i.src = url; });
-    const scale = Math.min(1, 2200 / Math.max(img.naturalWidth, img.naturalHeight));
+    // ca. 3000 Pixel: kleine Buchschrift wird so deutlich besser gelesen (kleine Fotos werden vergrößert)
+    const scale = Math.min(2, 3000 / Math.max(img.naturalWidth, img.naturalHeight));
     const w = Math.round(img.naturalWidth * scale), h = Math.round(img.naturalHeight * scale);
     const c = document.createElement('canvas'); c.width = w; c.height = h;
     const ctx = c.getContext('2d', { willReadFrequently: true });
     ctx.drawImage(img, 0, 0, w, h);
+    if (!bw) return c;
     const d = ctx.getImageData(0, 0, w, h), p = d.data;
     let min = 255, max = 0;
     const g = new Uint8ClampedArray(w * h);
@@ -98,18 +101,35 @@ export const looksUnreadable = q => q.words < 4 || q.conf < 55;
 export async function recognizeImage(file, langs, onProgress) {
   progressCb = onProgress;
   onProgress('Bild wird vorbereitet …', 0);
-  const canvas = await prepare(file);
   await watchdog(loadTesseract());
+  // Zuerst das Foto, wie es ist; klappt das schlecht, zusätzlich in Schwarz/Weiß – das bessere Ergebnis zählt
+  const run = async bw => {
+    const canvas = await prepare(file, bw);
+    try {
+      const worker = await watchdog(getWorker(langs));
+      const { data } = await watchdog(worker.recognize(canvas));
+      const text = cleanText(data.text || '');
+      let table = null;
+      try { table = vocabTable(data); } catch (e) { console.warn(e); }
+      if (location.hostname === 'localhost') window.__ocrData = data; // nur für Tests am PC
+      return { text, table, conf: Math.round(data.confidence || 0), words: (text.match(/\p{L}{2,}/gu) || []).length };
+    } finally { canvas.width = canvas.height = 0; }
+  };
   try {
-    const worker = await watchdog(getWorker(langs));
-    const { data } = await watchdog(worker.recognize(canvas));
-    const text = cleanText(data.text || '');
-    lastOCR = { conf: Math.round(data.confidence || 0), words: (text.match(/\p{L}{2,}/gu) || []).length };
-    return text;
+    let best = await run(false);
+    if (best.conf < 60 || best.words < 4) {
+      onProgress('Zweiter Versuch mit Schwarz/Weiß …', 0);
+      const alt = await run(true);
+      const pairs = r => (r.table || '').split('\n').filter(l => l.includes(' – ')).length, score = r => r.conf * Math.min(r.words, 40);
+      // Eine erkannte Vokabeltabelle hat Vorrang; sonst gewinnt die sicherere Erkennung
+      if (pairs(alt) > pairs(best) * 1.25 || (pairs(alt) >= pairs(best) * 0.8 && score(alt) > score(best) * 1.1)) best = alt;
+    }
+    lastOCR = { conf: best.conf, words: best.words, table: best.table };
+    return best.text;
   } catch (e) {
     if (shared) { shared.worker.terminate().catch(() => {}); shared = null; } // nach Fehler sauber neu starten
     throw e;
-  } finally { canvas.width = canvas.height = 0; releaseLater(); }
+  } finally { releaseLater(); }
 }
 
 // Mehrere Fotos nacheinander lesen. onProgress(text, anteil, nr, gesamt). Ergebnis: [{ text, conf, words, error }]
@@ -136,6 +156,9 @@ export function cleanText(t) {
 // Vokabelliste: pro Zeile "Wort – Übersetzung" (auch =, :, Tab, ; oder mehrere Leerzeichen)
 export function parseVocab(text) {
   return text.split(/\n/).map(l => l.trim()).filter(l => l.length > 1).map(l => {
+    // Gedankenstrich mit Leerzeichen trennt eindeutig – dann nur dort trennen (z. B. „marcher – hier: laufen“)
+    const dash = l.match(/\s[–—]\s/);
+    if (dash) return [l.slice(0, dash.index).trim(), l.slice(dash.index + dash[0].length).trim()];
     const parts = l.split(/\t| {2,}| [–—-] |\s*=\s*|\s*;\s*|\s*:\s+/).map(s => s.trim()).filter(Boolean);
     if (parts.length >= 2) return [parts[0], parts.slice(1).join(', ')];
     return [l, ''];
