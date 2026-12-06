@@ -707,3 +707,14 @@ label.seg input:checked + span { background: var(--card); color: var(--text); fo
 .ueb-opts { margin-top: 4px; }
 .explain table.mini { border-collapse: collapse; font-size: 13px; width: 100%; }
 .explain table.mini th, .explain table.mini td { border: 1px solid var(--border, #ddd); padding: 3px 5px; text-align: center; }
+
+/* ---------- Vokabeln von zwei Seiten ---------- */
+.two-side { margin-top: 10px; }
+.two-side textarea { margin-top: 0; font-size: 15px; }
+.pe-head { display: grid; grid-template-columns: 1fr 1fr 36px; gap: 6px; font-weight: 600; margin-bottom: 4px; }
+.pair-ed { display: grid; gap: 6px; max-height: 55vh; overflow-y: auto; }
+.pe-row { display: grid; grid-template-columns: 1fr 1fr 36px; gap: 6px; align-items: center; }
+.pe-cell { display: flex; gap: 4px; min-width: 0; }
+.pe-cell .input { min-width: 0; flex: 1; padding: 8px 10px; font-size: 15px; }
+.pe-up, .pe-del { border: 0; background: var(--card-2); color: var(--muted); border-radius: 10px; width: 32px; cursor: pointer; font-size: 15px; flex: none; }
+.pe-del { height: 36px; }

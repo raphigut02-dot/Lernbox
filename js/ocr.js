@@ -43,10 +43,22 @@ async function prepare(file) {
       const v = 0.299 * p[i] + 0.587 * p[i + 1] + 0.114 * p[i + 2];
       g[j] = v; if (v < min) min = v; if (v > max) max = v;
     }
-    const range = Math.max(1, max - min);
-    for (let i = 0, j = 0; i < p.length; i += 4, j++) {
-      const v = (g[j] - min) * 255 / range;
-      p[i] = p[i + 1] = p[i + 2] = v;
+    // Schwarz/Weiß mit örtlicher Schwelle (Bradley): jedes Pixel wird mit seiner Umgebung verglichen –
+    // so stören Schatten, Lichtverlauf und dunkle Ränder nicht mehr
+    const W1 = w + 1, sum = new Uint32Array(W1 * (h + 1));
+    for (let y = 0; y < h; y++) {
+      let row = 0;
+      for (let x = 0; x < w; x++) { row += g[y * w + x]; sum[(y + 1) * W1 + x + 1] = sum[y * W1 + x + 1] + row; }
+    }
+    const r = Math.max(12, Math.round(Math.max(w, h) / 48)), T = 0.85, flat = max - min < 40;
+    for (let y = 0; y < h; y++) {
+      const y0 = Math.max(0, y - r), y1 = Math.min(h, y + r + 1);
+      for (let x = 0; x < w; x++) {
+        const x0 = Math.max(0, x - r), x1 = Math.min(w, x + r + 1);
+        const area = (x1 - x0) * (y1 - y0), s = sum[y1 * W1 + x1] - sum[y0 * W1 + x1] - sum[y1 * W1 + x0] + sum[y0 * W1 + x0];
+        const v = flat ? 255 : g[y * w + x] * area < s * T ? 0 : 255, i = (y * w + x) * 4;
+        p[i] = p[i + 1] = p[i + 2] = v;
+      }
     }
     ctx.putImageData(d, 0, 0);
     return c;

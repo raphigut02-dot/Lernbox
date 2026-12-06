@@ -964,6 +964,78 @@ function ocrErrorModal(e) {
     <div class="row" style="margin-top:12px"><button class="btn primary" data-close>OK</button></div>`);
 }
 
+/* ---------- Vokabeln: Fremdsprache und Deutsch auf getrennten Fotos ---------- */
+const vocabLines = t => t.split('\n').map(l => l.replace(/^\s*(\d+[.)]|[-–•*·▪])\s*/, '').trim()).filter(l => /\p{L}/u.test(l));
+function twoSidesModal(k, onDone) {
+  const sub = SUBJECTS[k], fname = sub.foreign || 'Fremdsprache';
+  const sides = [{ key: 'a', title: `📗 ${fname}-Seite`, lang: (sub.lang || 'deu').split('+')[0] }, { key: 'b', title: '📘 Deutsch-Seite', lang: 'deu' }];
+  modal(`<h2>📖 Vokabeln von zwei Seiten</h2>
+    <p class="muted small" style="margin-top:-6px">Fotografiere die ${esc(fname)}-Seite und die deutsche Seite jeweils extra. Die Lernbox legt die Zeilen der Reihe nach zusammen – danach prüfst du die Paare.</p>
+    ${sides.map(x => `<div class="card two-side"><div class="row-between"><b>${x.title}</b><label class="btn small primary">📷 Foto(s)<input type="file" accept="image/*" multiple hidden data-side="${x.key}"></label></div>
+      <p class="muted small" id="ts-st-${x.key}" style="margin:6px 0">Foto machen – oder ins Feld tippen und „Text scannen“ wählen bzw. Text einfügen.</p>
+      <textarea class="input" rows="6" id="ts-${x.key}" placeholder="eine Vokabel pro Zeile"></textarea></div>`).join('')}
+    <div class="row" style="margin-top:12px"><button class="btn ghost" data-close>Abbrechen</button><button class="btn primary" id="tsNext">Weiter → Paare prüfen</button></div>`,
+  (m, close) => {
+    m.querySelectorAll('input[type=file]').forEach(inp => inp.addEventListener('change', async () => {
+      const files = [...inp.files]; inp.value = '';
+      if (!files.length) return;
+      const side = sides.find(x => x.key === inp.dataset.side), st = $('#ts-st-' + side.key, m), ta = $('#ts-' + side.key, m);
+      st.textContent = '⏳ Bild wird vorbereitet …';
+      try {
+        const res = await recognizeMany(files, side.lang, msg => { st.textContent = '⏳ ' + msg; });
+        const ok = res.filter(r => !r.error);
+        if (!ok.length) throw new Error(res[0].error);
+        ta.value = [ta.value.trim(), ...ok.map(r => r.text)].filter(Boolean).join('\n');
+        st.textContent = `✓ ${plural(vocabLines(ta.value).length, 'Zeile', 'Zeilen')} – bitte kurz prüfen${ok.some(looksUnreadable) ? ' · ⚠️ schlecht lesbar' : ''}`;
+      } catch (e) { st.textContent = '⚠️ ' + (e.message || 'Texterkennung fehlgeschlagen'); }
+    }));
+    $('#tsNext', m).addEventListener('click', () => {
+      const a = vocabLines($('#ts-a', m).value), b = vocabLines($('#ts-b', m).value);
+      if (!a.length || !b.length) return toast('Bitte beide Seiten ausfüllen.');
+      close(); pairEditor(a, b, fname, onDone);
+    });
+  });
+}
+// Paare prüfen: Zeilen bearbeiten, löschen oder an die Zeile darüber anhängen (wenn ein Eintrag auf zwei Zeilen gerutscht ist)
+function pairEditor(a, b, fname, onDone) {
+  const rows = Array.from({ length: Math.max(a.length, b.length) }, (_, i) => [a[i] || '', b[i] || '']);
+  modal(`<h2>🔗 Paare prüfen</h2>
+    <p class="muted small" style="margin-top:-6px">${a.length === b.length ? `${a.length} Zeilen auf beiden Seiten 👍` : `⚠️ ${esc(fname)}: ${a.length} Zeilen, Deutsch: ${b.length} Zeilen – bitte prüfen.`} Mit <b>⤒</b> hängst du ein Feld an die Zeile darüber an.</p>
+    <div class="pe-head muted small"><span>${esc(fname)}</span><span>Deutsch</span></div>
+    <div id="pe" class="pair-ed"></div>
+    <div class="row" style="margin-top:12px"><button class="btn ghost" data-close>Abbrechen</button><button class="btn primary" id="peOk">Übernehmen</button></div>`,
+  (m, close) => {
+    const box = $('#pe', m);
+    const read = () => box.querySelectorAll('.pe-row').forEach((r, i) => { const [x, y] = r.querySelectorAll('input'); rows[i] = [x.value, y.value]; });
+    const draw = () => {
+      box.innerHTML = rows.map((r, i) => `<div class="pe-row">${[0, 1].map(c => `<div class="pe-cell"><input class="input" value="${esc(r[c])}">${i ? `<button type="button" class="pe-up" data-i="${i}" data-c="${c}" aria-label="an die Zeile darüber anhängen">⤒</button>` : ''}</div>`).join('')}<button type="button" class="pe-del" data-i="${i}" aria-label="Zeile löschen">✕</button></div>`).join('');
+      $('#peOk', m).textContent = `Übernehmen (${rows.filter(r => r[0].trim() && r[1].trim()).length})`;
+    };
+    draw();
+    box.addEventListener('click', ev => {
+      const up = ev.target.closest('.pe-up'), del = ev.target.closest('.pe-del');
+      if (!up && !del) return;
+      read();
+      if (del) rows.splice(+del.dataset.i, 1);
+      else {
+        const i = +up.dataset.i, c = +up.dataset.c;
+        rows[i - 1][c] = `${rows[i - 1][c]} ${rows[i][c]}`.trim();
+        for (let j = i; j < rows.length - 1; j++) rows[j][c] = rows[j + 1][c];
+        rows[rows.length - 1][c] = '';
+        if (!rows[rows.length - 1][0] && !rows[rows.length - 1][1]) rows.pop();
+      }
+      draw();
+    });
+    box.addEventListener('input', () => { read(); $('#peOk', m).textContent = `Übernehmen (${rows.filter(r => r[0].trim() && r[1].trim()).length})`; });
+    $('#peOk', m).addEventListener('click', () => {
+      read();
+      const pairs = rows.map(r => r.map(x => x.trim())).filter(([x, y]) => x && y);
+      if (!pairs.length) return toast('Es gibt noch keine vollständigen Paare.');
+      close(); onDone(pairs);
+    });
+  });
+}
+
 /* ---------- Import aus Foto / Text ---------- */
 function startImport(id) {
   const d = deckById(id);
@@ -987,12 +1059,14 @@ function renderImportSource() {
         <input type="file" accept="image/*" multiple id="imgIn" hidden></label>
       <button class="source" data-act="impScan"><span>✍️</span>Mit Kamera scannen<small>auch Handschrift (iPad)</small></button>
       <button class="source" data-act="impPaste"><span>📋</span>Text einfügen<small>abtippen oder kopieren</small></button>
+      ${S.mode === 'vokabel' ? `<button class="source" data-act="impTwo"><span>📖</span>Zwei Seiten<small>${esc(SUBJECTS[d.subject].foreign || 'Fremdsprache')} und Deutsch getrennt fotografieren</small></button>` : ''}
     </div>
     <div class="hint-box"><p>🔒 Die Texterkennung läuft direkt auf dem Gerät – das Foto wird nirgends hochgeladen. Beim allerersten Mal werden die Sprachdaten für ${SUBJECTS[d.subject].name} geladen (braucht Internet, ca. 10–20 MB).</p></div>`;
   $('#imgIn').addEventListener('change', e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) runOCR(files); });
 }
 A.impMode = el => { S.mode = el.dataset.v; renderImportSource(); };
 A.impPaste = () => { S.text = ''; renderImportText(); };
+A.impTwo = () => twoSidesModal(deckById(S.deckId).subject, pairs => { if (S?.kind !== 'import') return; S.rows = pairs; S.fromPhoto = true; renderVocabTable(); });
 A.impScan = () => scanModal(v => { if (S?.kind !== 'import') return; S.text = v; S.fromPhoto = true; renderImportText(); });
 
 async function runOCR(files) {
@@ -3469,6 +3543,7 @@ function renderUnterlagen() {
       <label class="source"><span>📷</span>Seiten fotografieren<small>auch mehrere auf einmal</small><input type="file" accept="image/*" multiple id="untImg" hidden></label>
       <button class="source" data-act="untScan"><span>✍️</span>Mit Kamera scannen<small>auch Handschrift (iPad)</small></button>
       <button class="source" data-act="untPaste"><span>📋</span>Text einfügen<small>z. B. aus einem Dokument</small></button>
+      ${s.foreign ? `<button class="source" data-act="untTwo"><span>📖</span>Vokabeln: zwei Seiten<small>${esc(s.foreign)} und Deutsch getrennt fotografieren</small></button>` : ''}
     </div>
     ${pages ? `<div class="unt-pages">${pages}</div>` : `<div class="hint-box"><p>🔒 Die Fotos werden nur auf dem Gerät gelesen und nirgends hochgeladen. Gedruckte Seiten klappen mit „Seiten fotografieren“ am besten. Für <b>Handschrift</b> (Mitschrift, Heft) nimm „✍️ Mit Kamera scannen“ – das nutzt die Texterkennung des iPads.</p></div>`}
     ${preview}`;
@@ -3495,6 +3570,7 @@ async function untOCR(files) {
 A.untPaste = () => modal(`<h2>📋 Text einfügen</h2><textarea class="input" id="untTxt" rows="10" placeholder="Text aus Buch, Heft oder Arbeitsblatt …"></textarea>
   <div class="row" style="margin-top:12px"><button class="btn ghost" data-close>Abbrechen</button><button class="btn primary" id="untTxtOk">Übernehmen</button></div>`,
   (m, close) => $('#untTxtOk', m).addEventListener('click', () => { const v = $('#untTxt', m).value.trim(); close(); if (v && S?.kind === 'unterlagen') { S.pages.push({ text: v }); renderUnterlagen(); } }));
+A.untTwo = () => twoSidesModal(S.subject, pairs => { if (S?.kind === 'unterlagen') { S.pages.push({ text: pairs.map(([a, b]) => `${a} – ${b}`).join('\n'), vocab: true }); renderUnterlagen(); } });
 A.untScan = () => scanModal(v => { if (S?.kind === 'unterlagen') { S.pages.push({ text: v }); renderUnterlagen(); } });
 A.untView = el => {
   const p = S.pages[+el.dataset.i];
