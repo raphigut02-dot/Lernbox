@@ -16,6 +16,7 @@ import { frTask, laTask, FR_TENSES, LA_TENSES, frGenerate, laGenerate, LA_KLASSE
 import { pickEvents, yearText } from './zeitstrahl.js';
 import { challengeStatus, claimChallenges, weekKey, CHALLENGE_XP } from './challenges.js';
 import { SPECIES, ACCESSORIES, petState, petMood, SHOP_ACC, BACKGROUNDS, FOOD } from './pet.js';
+import { sideLines, smartPairs } from './sprache.js';
 import { recognizeImage, recognizeMany, lastOCR, looksUnreadable, parseVocab, splitSentences, tokenize, wordCore, suggestClozes } from './ocr.js';
 import { LEHRPLAN, LEHRPLAN_QUELLE } from './lehrplan.js';
 import { CATALOG, DEFAULT_SUBJECTS, LEHRPLAN_EXTRA } from './faecher.js';
@@ -990,7 +991,10 @@ function twoSidesModal(k, onDone) {
       } catch (e) { st.textContent = '⚠️ ' + (e.message || 'Texterkennung fehlgeschlagen'); }
     }));
     $('#tsNext', m).addEventListener('click', () => {
-      const a = vocabLines($('#ts-a', m).value), b = vocabLines($('#ts-b', m).value);
+      // Nur passende Zeilen behalten: Deutsch-Seite nur Deutsch, Fremdsprach-Seite nur Vokabeln – Beispielsätze und
+      // „→ …“-Zeilen fallen weg (die iPad-Texterkennung scannt oft die ganze Tabelle mit)
+      const ta = $('#ts-a', m).value, tb = $('#ts-b', m).value, lg = sides[0].lang;
+      const a = sideLines(ta, 'a', lg, tb), b = sideLines(tb, 'b', lg, ta);
       if (!a.length || !b.length) return toast('Bitte beide Seiten ausfüllen.');
       close(); pairEditor(a, b, fname, onDone);
     });
@@ -1107,7 +1111,12 @@ A.impBack = () => { S.fromPhoto = false; renderImportSource(); };
 A.impNext = () => {
   S.text = $('#impText').value;
   if (!S.text.trim()) return toast('Der Text ist noch leer.');
-  if (S.mode === 'vokabel') { S.rows = parseVocab(S.text); renderVocabTable(); }
+  if (S.mode === 'vokabel') {
+    // Ohne Trennzeichen (z. B. ganze Tabelle mit dem iPad gescannt): Zeilen nach Sprache trennen und paaren
+    const sp = smartPairs(S.text, (SUBJECTS[deckById(S.deckId).subject].lang || 'fra').split('+')[0]);
+    S.rows = sp && sp.filter(([x, y]) => x && y).length >= 2 ? sp : parseVocab(S.text);
+    renderVocabTable();
+  }
   else { S.sentences = splitSentences(S.text); S.sel = new Set(suggestClozes(S.sentences)); renderCloze(); }
 };
 

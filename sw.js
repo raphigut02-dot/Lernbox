@@ -1,9 +1,9 @@
 // Service Worker: macht die App offline nutzbar und zeigt Push-Erinnerungen an.
 importScripts('push-config.js');
-const VERSION = 'lernbox-v27';
+const VERSION = 'lernbox-v28';
 const SHELL = [
   './', 'index.html', 'style.css', 'manifest.webmanifest', 'push-config.js',
-  'js/app.js', 'js/store.js', 'js/srs.js', 'js/mathgen.js', 'js/ocr.js', 'js/tabelle.js', 'js/lehrplan.js', 'js/plan.js', 'js/pad.js', 'js/faecher.js', 'js/erklaerung.js', 'js/speech.js', 'js/wiki.js', 'js/sync.js', 'js/konjugation.js', 'js/zeitstrahl.js', 'js/challenges.js', 'js/pet.js', 'js/sound.js', 'js/advent.js', 'js/beschriften.js', 'js/unterlagen.js', 'js/uebungen.js',
+  'js/app.js', 'js/store.js', 'js/srs.js', 'js/mathgen.js', 'js/ocr.js', 'js/tabelle.js', 'js/sprache.js', 'js/lehrplan.js', 'js/plan.js', 'js/pad.js', 'js/faecher.js', 'js/erklaerung.js', 'js/speech.js', 'js/wiki.js', 'js/sync.js', 'js/konjugation.js', 'js/zeitstrahl.js', 'js/challenges.js', 'js/pet.js', 'js/sound.js', 'js/advent.js', 'js/beschriften.js', 'js/unterlagen.js', 'js/uebungen.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];
 
