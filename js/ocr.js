@@ -30,7 +30,7 @@ const STATUS = {
 async function prepare(file) {
   const url = URL.createObjectURL(file);
   try {
-    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Das Bild konnte nicht geöffnet werden.')); i.src = url; });
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Das Bild konnte nicht geöffnet werden – bitte ein normales Foto (JPG/PNG) wählen.')); i.src = url; });
     const scale = Math.min(1, 2200 / Math.max(img.naturalWidth, img.naturalHeight));
     const w = Math.round(img.naturalWidth * scale), h = Math.round(img.naturalHeight * scale);
     const c = document.createElement('canvas'); c.width = w; c.height = h;
@@ -53,23 +53,63 @@ async function prepare(file) {
   } finally { URL.revokeObjectURL(url); }
 }
 
-export async function recognizeImage(file, langs, onProgress) {
-  onProgress('Bild wird vorbereitet …', 0);
-  const canvas = await prepare(file);
-  await loadTesseract();
-  const logger = m => onProgress(STATUS[m.status] || 'Bitte warten …', m.progress || 0);
+// Ein Worker wird für mehrere Fotos wiederverwendet (schneller, weniger Speicher) und nach 60 s Pause beendet
+let shared = null, idleTimer = null, progressCb = () => {}, lastTick = 0;
+const logger = m => { lastTick = Date.now(); progressCb(STATUS[m.status] || 'Bitte warten …', m.progress || 0); };
+async function getWorker(langs) {
+  clearTimeout(idleTimer);
+  if (shared?.langs === langs) return shared.worker;
+  if (shared) { const w = shared.worker; shared = null; w.terminate().catch(() => {}); }
   let worker;
-  try {
-    worker = await window.Tesseract.createWorker(langs, 1, { logger });
-  } catch (e) {
-    // Falls eine Sprache nicht geladen werden kann: nur Deutsch versuchen
-    console.warn(e);
+  try { worker = await window.Tesseract.createWorker(langs, 1, { logger }); }
+  catch (e) {
+    console.warn(e); // Falls eine Sprache nicht geladen werden kann: nur Deutsch versuchen
     worker = await window.Tesseract.createWorker('deu', 1, { logger });
   }
+  shared = { langs, worker };
+  return worker;
+}
+const releaseLater = () => { clearTimeout(idleTimer); idleTimer = setTimeout(() => { if (shared) { shared.worker.terminate().catch(() => {}); shared = null; } }, 60000); };
+
+// Bricht ab, wenn sich 90 Sekunden lang nichts tut (z. B. Internet weg beim ersten Laden)
+function watchdog(promise) {
+  lastTick = Date.now();
+  let iv;
+  const stall = new Promise((_, rej) => { iv = setInterval(() => { if (Date.now() - lastTick > 90000) rej(new Error('Die Texterkennung hängt – bitte prüfe das Internet (beim ersten Mal nötig) und versuch es nochmal.')); }, 3000); });
+  return Promise.race([promise, stall]).finally(() => clearInterval(iv));
+}
+
+// Qualität der letzten Erkennung: conf = Sicherheit 0–100, words = Anzahl Wörter
+export let lastOCR = { conf: 0, words: 0 };
+export const looksUnreadable = q => q.words < 4 || q.conf < 55;
+
+export async function recognizeImage(file, langs, onProgress) {
+  progressCb = onProgress;
+  onProgress('Bild wird vorbereitet …', 0);
+  const canvas = await prepare(file);
+  await watchdog(loadTesseract());
   try {
-    const { data } = await worker.recognize(canvas);
-    return cleanText(data.text || '');
-  } finally { await worker.terminate(); }
+    const worker = await watchdog(getWorker(langs));
+    const { data } = await watchdog(worker.recognize(canvas));
+    const text = cleanText(data.text || '');
+    lastOCR = { conf: Math.round(data.confidence || 0), words: (text.match(/\p{L}{2,}/gu) || []).length };
+    return text;
+  } catch (e) {
+    if (shared) { shared.worker.terminate().catch(() => {}); shared = null; } // nach Fehler sauber neu starten
+    throw e;
+  } finally { canvas.width = canvas.height = 0; releaseLater(); }
+}
+
+// Mehrere Fotos nacheinander lesen. onProgress(text, anteil, nr, gesamt). Ergebnis: [{ text, conf, words, error }]
+export async function recognizeMany(files, langs, onProgress) {
+  const out = [];
+  for (let i = 0; i < files.length; i++) {
+    try {
+      const text = await recognizeImage(files[i], langs, (m, p) => onProgress(files.length > 1 ? `Foto ${i + 1} von ${files.length}: ${m}` : m, (i + p) / files.length, i, files.length));
+      out.push({ text, ...lastOCR });
+    } catch (e) { out.push({ text: '', conf: 0, words: 0, error: e.message || 'Texterkennung fehlgeschlagen' }); }
+  }
+  return out;
 }
 
 export function cleanText(t) {

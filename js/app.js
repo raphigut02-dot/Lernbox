@@ -16,7 +16,7 @@ import { frTask, laTask, FR_TENSES, LA_TENSES, frGenerate, laGenerate, LA_KLASSE
 import { pickEvents, yearText } from './zeitstrahl.js';
 import { challengeStatus, claimChallenges, weekKey, CHALLENGE_XP } from './challenges.js';
 import { SPECIES, ACCESSORIES, petState, petMood, SHOP_ACC, BACKGROUNDS, FOOD } from './pet.js';
-import { recognizeImage, parseVocab, splitSentences, tokenize, wordCore, suggestClozes } from './ocr.js';
+import { recognizeImage, recognizeMany, lastOCR, looksUnreadable, parseVocab, splitSentences, tokenize, wordCore, suggestClozes } from './ocr.js';
 import { LEHRPLAN, LEHRPLAN_QUELLE } from './lehrplan.js';
 import { CATALOG, DEFAULT_SUBJECTS, LEHRPLAN_EXTRA } from './faecher.js';
 import { EXAM_TYPES, computePlan, upcomingExams, pastExams, examById, examCards, capDueForExams, logMathSession, fmtDay, LEARNED_BOX } from './plan.js';
@@ -947,6 +947,23 @@ function mathNext() {
       solo >= 9 ? 'Du hast das Thema voll im Griff!' : helped ? 'Versuch es beim nächsten Mal zuerst ohne Erklärung.' : 'Übung macht die Meisterin – nochmal?'].filter(Boolean), S.back);
 }
 
+/* ---------- Texterkennung: Hilfen ---------- */
+// iPad/iPhone: eingebautes „Text scannen“ (Live Text) – liest auch Handschrift, alles auf dem Gerät
+function scanModal(onText) {
+  modal(`<h2>✍️ Mit Kamera scannen</h2>
+    <div class="hint-box" style="margin-top:0"><p style="margin-top:0"><b>So geht's am iPad:</b> Tippe ins Feld unten, dann nochmal hinein und wähle <b>„Text scannen“</b> (Symbol 📷 mit Strichen – manchmal auch oben über der Tastatur). Halte die Kamera über die Seite und tippe <b>„Einsetzen“</b>. Für weitere Seiten einfach nochmal scannen.</p>
+    <p class="small" style="margin-bottom:0"><b>Foto schon gemacht?</b> In der Fotos-App das Foto öffnen → unten rechts auf das Text-Symbol tippen → <b>„Alle kopieren“</b> → hier einfügen.</p></div>
+    <textarea class="input" id="scanTxt" rows="9" placeholder="Hier tippen, dann „Text scannen“ …"></textarea>
+    <div class="row" style="margin-top:12px"><button class="btn ghost" data-close>Abbrechen</button><button class="btn primary" id="scanOk">Übernehmen</button></div>`,
+  (m, close) => $('#scanOk', m).addEventListener('click', () => { const v = $('#scanTxt', m).value.trim(); if (!v) return toast('Das Feld ist noch leer.'); close(); onText(v); }));
+}
+const unreadableHint = () => toast('⚠️ Das Foto war kaum lesbar. Bei Handschrift: „✍️ Mit Kamera scannen“ – sonst gerade, scharf und mit gutem Licht fotografieren.', 6000);
+function ocrErrorModal(e) {
+  modal(`<h2>😕 Texterkennung hat nicht geklappt</h2><p>${esc(e?.message || 'Unbekannter Fehler')}</p>
+    <p class="muted small">Tipps: beim ersten Mal mit dem Internet verbunden sein · App einmal ganz schließen und neu öffnen · oder „✍️ Mit Kamera scannen“ verwenden.</p>
+    <div class="row" style="margin-top:12px"><button class="btn primary" data-close>OK</button></div>`);
+}
+
 /* ---------- Import aus Foto / Text ---------- */
 function startImport(id) {
   const d = deckById(id);
@@ -966,35 +983,40 @@ function renderImportSource() {
       ? 'Fotografiere eine Vokabelliste. Jede Zeile wird zu einer Karte – z. B. <i>la maison – das Haus</i>.'
       : 'Fotografiere eine Seite aus Buch oder Heft. Danach tippst du die wichtigen Wörter an – daraus werden Lückentext-Karten.'}</p>
     <div class="source-grid">
-      <label class="source"><span>📷</span>Foto aufnehmen<small>oder aus Fotos wählen</small>
-        <input type="file" accept="image/*" id="imgIn" hidden></label>
+      <label class="source"><span>📷</span>Fotos auswählen<small>auch mehrere auf einmal</small>
+        <input type="file" accept="image/*" multiple id="imgIn" hidden></label>
+      <button class="source" data-act="impScan"><span>✍️</span>Mit Kamera scannen<small>auch Handschrift (iPad)</small></button>
       <button class="source" data-act="impPaste"><span>📋</span>Text einfügen<small>abtippen oder kopieren</small></button>
     </div>
     <div class="hint-box"><p>🔒 Die Texterkennung läuft direkt auf dem Gerät – das Foto wird nirgends hochgeladen. Beim allerersten Mal werden die Sprachdaten für ${SUBJECTS[d.subject].name} geladen (braucht Internet, ca. 10–20 MB).</p></div>`;
-  $('#imgIn').addEventListener('change', e => { const f = e.target.files[0]; if (f) runOCR(f); });
+  $('#imgIn').addEventListener('change', e => { const files = [...e.target.files]; e.target.value = ''; if (files.length) runOCR(files); });
 }
 A.impMode = el => { S.mode = el.dataset.v; renderImportSource(); };
 A.impPaste = () => { S.text = ''; renderImportText(); };
+A.impScan = () => scanModal(v => { if (S?.kind !== 'import') return; S.text = v; S.fromPhoto = true; renderImportText(); });
 
-async function runOCR(file) {
-  const d = deckById(S.deckId), url = URL.createObjectURL(file);
+async function runOCR(files) {
+  const d = deckById(S.deckId), url = URL.createObjectURL(files[0]);
   view.innerHTML = `<div class="ocr-progress"><img class="preview-img" src="${url}" alt=""><div class="spinner"></div><b id="ocrStat">Bild wird vorbereitet …</b>
-    <div class="progress" style="max-width:280px;margin:14px auto"><i id="ocrBar" style="width:0"></i></div><p class="muted small">Das kann ein bisschen dauern.</p></div>`;
+    <div class="progress" style="max-width:280px;margin:14px auto"><i id="ocrBar" style="width:0"></i></div><p class="muted small">${files.length > 1 ? `${files.length} Fotos – ` : ''}Das kann ein bisschen dauern.</p></div>`;
   const session = S;
   try {
-    const text = await recognizeImage(file, SUBJECTS[d.subject].lang, (msg, p) => {
+    const res = await recognizeMany(files, SUBJECTS[d.subject].lang, (msg, p) => {
       const st = $('#ocrStat'), bar = $('#ocrBar');
       if (st) st.textContent = msg;
       if (bar) bar.style.width = Math.round(p * 100) + '%';
     });
     if (S !== session) return; // Nutzerin hat die Seite inzwischen verlassen
-    S.text = text; S.fromPhoto = true;
-    if (!text.trim()) toast('Kein Text erkannt – versuch ein schärferes Foto mit gutem Licht.', 4000);
+    const errs = res.filter(r => r.error);
+    if (errs.length === res.length) throw new Error(errs[0].error);
+    S.text = res.map(r => r.text).filter(Boolean).join('\n\n'); S.fromPhoto = true;
+    if (errs.length) toast(`⚠️ ${plural(errs.length, 'Foto', 'Fotos')} nicht lesbar: ${errs[0].error}`, 5000);
+    if (res.some(r => !r.error && looksUnreadable(r))) unreadableHint();
     renderImportText();
   } catch (e) {
     if (S !== session) return;
     console.error(e);
-    toast(e.message || 'Texterkennung fehlgeschlagen', 4500);
+    ocrErrorModal(e);
     renderImportSource();
   } finally { URL.revokeObjectURL(url); }
 }
@@ -1304,7 +1326,7 @@ function renderExamForm(id) {
     document.documentElement.style.setProperty('--accent', s.color);
     const decks = data.decks.filter(d => d.subject === e.subject);
     view.innerHTML = `<form id="ef">
-      <div class="stoff-row"><label class="btn">📸 Stoffzettel fotografieren<input type="file" accept="image/*" id="stoffImg" hidden></label><button type="button" class="btn" id="stoffTxtBtn">📋 Text einfügen</button></div>
+      <div class="stoff-row"><label class="btn">📸 Stoffzettel fotografieren<input type="file" accept="image/*" multiple id="stoffImg" hidden></label><button type="button" class="btn" id="stoffTxtBtn">📋 Text einfügen</button></div>
       <p class="muted small" style="margin:6px 2px 12px">Foto von der Tafel, dem Zettel oder eine Nachricht der Lehrerin – die Lernbox erkennt Fach, Datum und Themen selbst.</p>
       <div class="card">
         <div class="field"><label>Fach</label><select class="input" name="subject">${[...new Set([...activeKeys(), e.subject])].map(k => [k, SUBJECTS[k]]).map(([k, x]) => `<option value="${k}" ${k === e.subject ? 'selected' : ''}>${x.icon} ${x.name}</option>`).join('')}</select></div>
@@ -1395,7 +1417,7 @@ function renderExamForm(id) {
       if (r.topics.length) api.addParts(r.topics);
       setTimeout(() => toast(`📋 Erkannt: ${found.length ? found.join(', ') : 'kein Fach/Datum'} · ${plural(r.topics.length, 'Thema', 'Themen')}${found.length < 3 ? ' – bitte den Rest kurz prüfen' : ''}`, 4500), 3100);
     };
-    $('#stoffImg').addEventListener('change', ev => { const file = ev.target.files[0]; if (file) stoffPhoto(file, applyStoff); ev.target.value = ''; });
+    $('#stoffImg').addEventListener('change', ev => { const files = [...ev.target.files]; ev.target.value = ''; if (files.length) stoffPhoto(files, applyStoff); });
     $('#stoffTxtBtn').addEventListener('click', () => stoffModal('', applyStoff));
     $('#tq').addEventListener('input', drawSug);
     $('#tq').addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); addTyped(); } });
@@ -3273,21 +3295,25 @@ function parseStoff(text) {
 }
 function stoffModal(initial, apply) {
   modal(`<h2>📋 Stoffzettel</h2>
-    <p class="muted small" style="margin-top:-6px">Prüf kurz den Text – du kannst ihn hier noch ändern. Danach erkennt die Lernbox Fach, Datum und Themen.</p>
+    <p class="muted small" style="margin-top:-6px">Prüf kurz den Text – du kannst ihn hier noch ändern. Danach erkennt die Lernbox Fach, Datum und Themen.<br>📱 Tipp am iPad: ins Feld tippen → <b>„Text scannen“</b> – liest auch Handschrift.</p>
     <textarea class="input" id="stoffTxt" rows="9" placeholder="z. B.&#10;Bio-Test am 15.12.&#10;Stoff: Zelle, Mitose, Fotosynthese&#10;Buch S. 40–58">${esc(initial)}</textarea>
     <div class="row" style="margin-top:12px"><button type="button" class="btn ghost" data-close>Abbrechen</button><button type="button" class="btn primary" id="stoffGo">Übernehmen</button></div>`,
   (m, close) => { $('#stoffGo', m).addEventListener('click', () => { const v = $('#stoffTxt', m).value; close(); apply(parseStoff(v)); }); });
 }
-async function stoffPhoto(file, apply) {
-  const url = URL.createObjectURL(file);
+async function stoffPhoto(files, apply) {
+  const url = URL.createObjectURL(files[0]);
   const closeWait = modal(`<div class="center"><img class="preview-img" src="${url}" alt="" style="max-height:200px"><div class="spinner"></div><b id="ocrStat">Bild wird vorbereitet …</b>
     <div class="progress" style="max-width:280px;margin:14px auto"><i id="ocrBar" style="width:0"></i></div><p class="muted small">Die Texterkennung läuft auf dem Gerät – das Foto wird nirgends hochgeladen.</p></div>`);
   try {
-    const text = await recognizeImage(file, 'deu', (msg, p) => { const st = $('#ocrStat'), bar = $('#ocrBar'); if (st) st.textContent = msg; if (bar) bar.style.width = Math.round(p * 100) + '%'; });
+    const res = await recognizeMany(files, 'deu', (msg, p) => { const st = $('#ocrStat'), bar = $('#ocrBar'); if (st) st.textContent = msg; if (bar) bar.style.width = Math.round(p * 100) + '%'; });
     closeWait();
-    if (!text.trim()) return toast('Kein Text erkannt – versuch ein schärferes Foto mit gutem Licht.', 4000);
+    const errs = res.filter(r => r.error);
+    if (errs.length === res.length) throw new Error(errs[0].error);
+    const text = res.map(r => r.text).filter(Boolean).join('\n\n');
+    if (!text.trim()) return unreadableHint();
     stoffModal(text.trim(), apply);
-  } catch (e) { closeWait(); toast(e.message || 'Texterkennung fehlgeschlagen', 4500); }
+    if (res.some(r => !r.error && looksUnreadable(r))) toast('⚠️ Ein Foto war schlecht lesbar – prüf den Text oder nutze im Feld „Text scannen“.', 5000);
+  } catch (e) { closeWait(); ocrErrorModal(e); }
   finally { URL.revokeObjectURL(url); }
 }
 
@@ -3412,7 +3438,8 @@ function startUnterlagen(target) {
 }
 // Karten aus allen Seiten; Bearbeitungen/Löschungen hängen am ursprünglichen Fragetext
 function untResult() {
-  const text = S.pages.filter(p => !p.busy).map(p => p.text || '').join('\n\n');
+  // schlecht lesbare Seiten (Wortsalat) nicht verwenden – außer sie wurden mit „Text“ korrigiert
+  const text = S.pages.filter(p => !p.busy && !p.bad).map(p => p.text || '').join('\n\n');
   const r = makeCards(text, { foreign: !!SUBJECTS[S.subject].foreign });
   if (uebOf(S.subject).length) {
     const found = S.subject === 'mathe' ? mathTopicsIn(text, MATH_SYN) : mathTopicsIn(text, Object.fromEntries(uebOf(S.subject).map(t => [t.id, t.syn])), 2);
@@ -3424,7 +3451,7 @@ function untResult() {
 function renderUnterlagen() {
   const busy = S.pages.some(p => p.busy), r = S.pages.length ? untResult() : null, s = SUBJECTS[S.subject];
   const pages = S.pages.map((p, i) => `<div class="unt-page"><span>📄 Seite ${i + 1}</span>
-    <span class="muted small" id="untSt${i}" style="flex:1">${p.busy ? esc(p.status) : p.error ? '⚠️ ' + esc(p.error) : (p.text || '').trim() ? `${(p.text.match(/\S+/g) || []).length} Wörter erkannt` : 'kein Text erkannt'}</span>
+    <span class="muted small" id="untSt${i}" style="flex:1">${p.busy ? esc(p.status) : p.error ? '⚠️ ' + esc(p.error) : (p.text || '').trim() ? `${(p.text.match(/\S+/g) || []).length} Wörter erkannt${p.bad ? ' · ⚠️ schlecht lesbar, wird nicht verwendet. Handschrift? Dann „✍️ Mit Kamera scannen“ – oder mit „Text“ korrigieren' : ''}` : 'kein Text erkannt – Handschrift? Dann „✍️ Mit Kamera scannen“'}</span>
     ${p.busy ? '<span class="spinner small"></span>' : `<button class="btn small" data-act="untView" data-i="${i}">Text</button><button class="btn small danger" data-act="untDel" data-i="${i}">✕</button>`}</div>`).join('');
   const mathChips = uebOf(S.subject).length && r ? `<h3 class="section-title">🧮 ${S.subject === 'mathe' ? 'Rechenübungen' : 'Übungen'} dazu</h3>
     <div class="tchips" style="margin-top:0">${uebOf(S.subject).filter(t => (S.mathFound || []).includes(t.id) || S.math?.has(t.id)).map(t => `<button class="tchip ${S.math?.has(t.id) ? 'on' : ''}" data-act="untMath" data-id="${t.id}">${t.icon} ${t.name.replace('­', '')}</button>`).join('') || '<span class="muted small">In den Unterlagen wurde keine passende Übung erkannt – mit „＋ andere“ kannst du welche wählen.</span>'}
@@ -3440,9 +3467,10 @@ function renderUnterlagen() {
   view.innerHTML = `<div class="card"><b>📸 ${esc(S.title)}</b><p class="small" style="margin:6px 0 0">Fotografiere die Buchseiten, deine Mitschrift oder Arbeitsblätter – genau den Stoff, der kommt. Die Lernbox macht daraus automatisch Fragen${S.exam ? ' für deinen Lernplan' : ''}.</p></div>
     <div class="source-grid" style="margin-top:12px">
       <label class="source"><span>📷</span>Seiten fotografieren<small>auch mehrere auf einmal</small><input type="file" accept="image/*" multiple id="untImg" hidden></label>
+      <button class="source" data-act="untScan"><span>✍️</span>Mit Kamera scannen<small>auch Handschrift (iPad)</small></button>
       <button class="source" data-act="untPaste"><span>📋</span>Text einfügen<small>z. B. aus einem Dokument</small></button>
     </div>
-    ${pages ? `<div class="unt-pages">${pages}</div>` : `<div class="hint-box"><p>🔒 Die Fotos werden nur auf dem Gerät gelesen und nirgends hochgeladen. Gedruckte Seiten klappen am besten. Bei Handschrift: deutlich schreiben, gutes Licht, Blatt gerade fotografieren.</p></div>`}
+    ${pages ? `<div class="unt-pages">${pages}</div>` : `<div class="hint-box"><p>🔒 Die Fotos werden nur auf dem Gerät gelesen und nirgends hochgeladen. Gedruckte Seiten klappen mit „Seiten fotografieren“ am besten. Für <b>Handschrift</b> (Mitschrift, Heft) nimm „✍️ Mit Kamera scannen“ – das nutzt die Texterkennung des iPads.</p></div>`}
     ${preview}`;
   $('#untImg').addEventListener('change', ev => { const files = [...ev.target.files]; ev.target.value = ''; if (files.length) untOCR(files); });
   $('#untOnly')?.addEventListener('change', ev => { S.only = ev.target.checked; });
@@ -3458,6 +3486,7 @@ async function untOCR(files) {
         p.status = `${msg} ${Math.round(pr * 100)} %`;
         const el = document.getElementById('untSt' + session.pages.indexOf(p)); if (el) el.textContent = p.status;
       });
+      p.bad = looksUnreadable(lastOCR);
     } catch (e) { p.error = e.message || 'Texterkennung fehlgeschlagen'; }
     p.busy = false; delete p.file;
     if (S === session) renderUnterlagen();
@@ -3466,12 +3495,13 @@ async function untOCR(files) {
 A.untPaste = () => modal(`<h2>📋 Text einfügen</h2><textarea class="input" id="untTxt" rows="10" placeholder="Text aus Buch, Heft oder Arbeitsblatt …"></textarea>
   <div class="row" style="margin-top:12px"><button class="btn ghost" data-close>Abbrechen</button><button class="btn primary" id="untTxtOk">Übernehmen</button></div>`,
   (m, close) => $('#untTxtOk', m).addEventListener('click', () => { const v = $('#untTxt', m).value.trim(); close(); if (v && S?.kind === 'unterlagen') { S.pages.push({ text: v }); renderUnterlagen(); } }));
+A.untScan = () => scanModal(v => { if (S?.kind === 'unterlagen') { S.pages.push({ text: v }); renderUnterlagen(); } });
 A.untView = el => {
   const p = S.pages[+el.dataset.i];
   modal(`<h2>📄 Seite ${+el.dataset.i + 1}</h2><p class="muted small" style="margin-top:-6px">So wurde der Text erkannt. Du kannst Fehler hier verbessern.</p>
     <textarea class="input" id="untTxt" rows="12">${esc(p.text || '')}</textarea>
     <div class="row" style="margin-top:12px"><button class="btn ghost" data-close>Abbrechen</button><button class="btn primary" id="untTxtOk">Speichern</button></div>`,
-  (m, close) => $('#untTxtOk', m).addEventListener('click', () => { p.text = $('#untTxt', m).value; close(); renderUnterlagen(); }));
+  (m, close) => $('#untTxtOk', m).addEventListener('click', () => { p.text = $('#untTxt', m).value; p.bad = false; close(); renderUnterlagen(); }));
 };
 A.untDel = el => { S.pages.splice(+el.dataset.i, 1); S.math = null; renderUnterlagen(); };
 A.untRm = el => { S.removed.add(el.dataset.k); renderUnterlagen(); };
